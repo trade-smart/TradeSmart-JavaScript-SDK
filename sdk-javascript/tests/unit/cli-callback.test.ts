@@ -57,7 +57,10 @@ describe("handing the code over", () => {
   // Whether Node calls the `end` callback of a reply whose connection was reset differs between
   // versions (Node 22 and 26), and a reply queued behind a pipelined one is never written at all.
   // Either way the claimed code must be handed over at once, not after the whole wait.
-  it.each([
+  // Skipped on Windows only: there an RST discards the request the server has not read yet, so no
+  // code is ever claimed and the scenario cannot be produced. The hand-over path itself does not
+  // depend on the OS and runs on Linux and macOS.
+  it.skipIf(process.platform === "win32").each([
     ["alone", ""],
     ["behind a pipelined request", "GET /other HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"],
   ])(
