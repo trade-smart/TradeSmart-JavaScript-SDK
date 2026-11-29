@@ -73,8 +73,8 @@ position updates never are.
 - Never auto-retry `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder`, `CancelOrder`, `ExitSNOOrder`,
   `GenAcsTok`, the GTT writes or the iceberg writes. Success only on the documented `stat` word.
 - Never follow an HTTP redirect (a redirect could re-send an order body).
-- `AbortSignal` support: an abort before the request was handed over sends nothing; after, the outcome
-  of a write is unknown.
+- `AbortSignal` support: an abort before the request was handed over sends nothing; after, a write
+  rejects with `OrderStatusUnknownError` (the signal's reason as `abortReason`).
 - Redaction by key name and pattern in logs, error bodies and `raw`.
 - The client prints only its client id; `Secret` values print as `***`.
 

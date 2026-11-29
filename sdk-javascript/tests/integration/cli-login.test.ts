@@ -28,6 +28,12 @@ const SECRET = "synthetic-secret-key";
 const CODE = "synthetic-code";
 const NEW_TOKEN = "synthetic-new-token";
 const AUTHORIZE = "https://auth.example.test/authorize";
+const TOKEN_FILE_TEXT = JSON.stringify({
+  client_id: "TEST123",
+  access_token: "synthetic-saved-token",
+  issued_at: "2026-11-10T09:15:30+05:30",
+  expires_at: "2026-11-11T06:00:00+05:30",
+});
 const OK_BODY = JSON.stringify({
   stat: "Ok",
   access_token: NEW_TOKEN,
@@ -278,6 +284,43 @@ describe("login in the browser", () => {
     expect(seen).toEqual([400, 400, 404, 200]);
   });
 
+  it("a web page's no-cors request or a foreign Host cannot spoil the login: the real redirect after it logs in", async () => {
+    const port = await freePort();
+    const seen: number[] = [];
+    const h = harness({
+      env: KEYS,
+      browser: async () => {
+        const base = `http://127.0.0.1:${String(port)}/callback`;
+        const request = (code: string, headers: Record<string, string>): Promise<number> =>
+          new Promise((resolve, reject) => {
+            http
+              .get(`${base}?code=${code}`, { agent: false, headers }, (res) => {
+                res.resume();
+                resolve(res.statusCode ?? 0);
+              })
+              .on("error", reject);
+          });
+        seen.push(await request("spoiled", { "Sec-Fetch-Mode": "no-cors" }));
+        seen.push(await request("spoiled", { "Sec-Fetch-Dest": "image" }));
+        seen.push(await request("spoiled", { Host: `evil.example:${String(port)}` }));
+        seen.push(await request("spoiled", { Host: "evil.example:8080" }));
+        seen.push(
+          await request(CODE, { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" }),
+        );
+        return true;
+      },
+    });
+    expect(await runCli(loginArgs(port), h.io)).toBe(0);
+    expect(seen).toEqual([400, 400, 400, 400, 200]);
+    expect(h.session.hits).toBe(1);
+    expect(h.session.bodies[0]).toContain(`"code":"${CODE}"`);
+    // Each refusal kind is named once on stderr, never with the Host value or the code.
+    const refused = h.err.filter((line) => line.startsWith("Refused a callback request"));
+    expect(refused).toHaveLength(2);
+    expect(h.err).toEqual(refused);
+    expect(refused.join("\n")).not.toMatch(/evil|spoiled/);
+  });
+
   it("a client that vanishes mid-request does not end the login", async () => {
     const port = await freePort();
     const h = harness({
@@ -285,7 +328,7 @@ describe("login in the browser", () => {
       browser: async () => {
         const socket = net.connect(port, "127.0.0.1");
         await new Promise((resolve) => socket.once("connect", resolve));
-        socket.write("GET /callback HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\nabc");
+        socket.write("GET /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 50\r\n\r\nabc");
         await new Promise((resolve) => setTimeout(resolve, 30));
         socket.destroy();
         await new Promise((resolve) => setTimeout(resolve, 30));
@@ -393,25 +436,26 @@ describe("login in the browser", () => {
 });
 
 describe("the paste fallback", () => {
-  it("a busy port falls back to pasting the whole redirect URL", async () => {
+  it("a busy port opens no browser, says another program listens, and takes a pasted URL", async () => {
     const blocker = http.createServer();
     await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
     const port = (blocker.address() as net.AddressInfo).port;
     try {
       const h = harness({
         env: KEYS,
+        browser: () => true,
         answers: { "code or URL": `http://127.0.0.1:8080/callback?code=${CODE}` },
       });
       expect(await runCli(loginArgs(port), h.io)).toBe(0);
-      expect(h.err[0]).toMatch(
-        new RegExp(
-          `^Cannot listen on 127\\.0\\.0\\.1:${String(port)} \\(.+\\); paste the code instead\\.$`,
-        ),
-      );
+      // The redirect would reach that other program: the browser is not opened for the user.
+      expect(h.opened).toEqual([]);
+      expect(h.err[0]).toContain(`port ${String(port)}`);
+      expect(h.err[0]).toContain("another program is listening");
       expect(h.out).toContain(
         "Paste the `code` from the address bar after logging in (or the whole URL) and press Enter.",
       );
       expect(h.out).toContain("Open this URL in a browser and log in:");
+      expect(h.out).toContain(`${AUTHORIZE}?client_id=${APP}`);
       expect(h.session.bodies[0]).toContain(`"code":"${CODE}"`);
     } finally {
       blocker.close();
@@ -496,6 +540,35 @@ describe("the exchange and the account check", () => {
     expect(await runCli(loginArgs(await freePort(), "--no-browser"), h.io)).toBe(0);
     expect(JSON.parse(readFileSync(tokenFile, "utf8"))).toMatchObject({ client_id: "Test123" });
     expect(h.out).toContain("Logged in as Test User (Test123).");
+  });
+
+  it("server text (emsg, uname, uid) reaches the terminal without control characters", async () => {
+    const ESC = "\u001b";
+    const BIDI = "\u202e";
+    const bodies = [
+      JSON.stringify({ stat: "Not_Ok", emsg: `Invalid${ESC}[2J code` }),
+      JSON.stringify({ stat: "Ok", access_token: NEW_TOKEN, uid: `OTHER${ESC}[2J9` }),
+      JSON.stringify({
+        stat: "Ok",
+        access_token: NEW_TOKEN,
+        uid: "TEST123",
+        actid: "TEST123",
+        uname: `Test${ESC}[2J${ESC}]0;title\u0007User${BIDI}`,
+      }),
+    ];
+    const codes: number[] = [];
+    for (const body of bodies) {
+      const h = harness({ env: KEYS, replies: [{ body }], answers: { "code or URL": CODE } });
+      codes.push(await runCli(loginArgs(await freePort(), "--no-browser"), h.io));
+      for (const line of allOutput(h)) {
+        expect(line).not.toContain(ESC);
+        expect(line).not.toContain("\u0007");
+        expect(line).not.toContain(BIDI);
+      }
+      if (body.includes("uname"))
+        expect(h.out).toContain("Logged in as Test [2J ]0;title User  (TEST123).");
+    }
+    expect(codes).toEqual([1, 1, 0]);
   });
 
   it("a token file that cannot be saved exits 1 and says the code is single-use", async () => {
@@ -653,14 +726,28 @@ describe("keys", () => {
 
   it("an unusable saved-keys file exits 2 before any request and is left alone", async () => {
     const keysFile = path.join(dir, "credentials.json");
-    writeFileSync(keysFile, "{not json", { mode: 0o600 });
+    writeFileSync(keysFile, '{"version": 2, "clients": {}}', { mode: 0o600 });
     const h = harness({});
     expect(await runCli(loginArgs(await freePort()), h.io)).toBe(2);
     expect(h.err[0]).toMatch(
       /^Cannot log in with saved keys: .+ Remove that file with `npx tradesmart logout/,
     );
-    expect(readFileSync(keysFile, "utf8")).toBe("{not json");
+    expect(readFileSync(keysFile, "utf8")).toBe('{"version": 2, "clients": {}}');
     expect(h.session.hits).toBe(0);
+  });
+
+  it("another program's credentials.json exits 2 advising to move or rename it, not logout", async () => {
+    const keysFile = path.join(dir, "credentials.json");
+    for (const text of ['{"installed":{"client_id":"x"}}', "{not json"]) {
+      writeFileSync(keysFile, text, { mode: 0o600 });
+      const h = harness({});
+      expect(await runCli(loginArgs(await freePort()), h.io)).toBe(2);
+      expect(h.err[0]).toContain(`${keysFile} is not a TradeSmart saved-keys file`);
+      expect(h.err[0]).toContain("move or rename it");
+      expect(h.err[0]).not.toContain("logout");
+      expect(readFileSync(keysFile, "utf8")).toBe(text);
+      expect(h.session.hits).toBe(0);
+    }
   });
 
   it.runIf(posix)("a credentials.json linked to another environment's keys exits 2", async () => {
@@ -735,7 +822,7 @@ describe("token-path and logout", () => {
   });
 
   it("logout removes the token and says so, then says there is none", async () => {
-    writeFileSync(tokenFile, "{}", { mode: 0o600 });
+    writeFileSync(tokenFile, TOKEN_FILE_TEXT, { mode: 0o600 });
     const h = harness({});
     expect(await runCli(["logout", "--token-file", tokenFile], h.io)).toBe(0);
     expect(h.out).toEqual([`Removed the saved login at ${tokenFile}.`]);
@@ -770,26 +857,61 @@ describe("token-path and logout", () => {
     expect(h.out.at(-1)).toBe(`No saved keys at ${keysFile}.`);
   });
 
-  it("--forget-keys on an unreadable file removes it and says it was unreadable", async () => {
+  it("--forget-keys on an unusable saved-keys file removes it and says it was unreadable", async () => {
     const keysFile = path.join(dir, "credentials.json");
-    writeFileSync(keysFile, "{bad", { mode: 0o600 });
+    // Ours (a numeric version and a clients object) but in a format this SDK does not know.
+    writeFileSync(keysFile, '{"version": 2, "clients": {}}', { mode: 0o600 });
     const h = harness({});
     expect(await runCli(["logout", "--token-file", tokenFile, "--forget-keys"], h.io)).toBe(0);
     expect(h.out.at(-1)).toBe(`Removed the unreadable saved keys file ${keysFile}.`);
+    expect(existsSync(keysFile)).toBe(false);
   });
 
-  it("forgetting one client id in an unusable file exits 1 and advises forgetting all", async () => {
+  it("--forget-keys never removes another program's credentials.json", async () => {
     const keysFile = path.join(dir, "credentials.json");
-    writeFileSync(keysFile, "{bad", { mode: 0o600 });
+    for (const text of [
+      '{"installed":{"client_id":"x"}}',
+      "{bad",
+      // Only a numeric `version` with a `clients` object is recognised as a saved-keys file.
+      '{"version": "1.0", "clients": {"x": {"client_secret": "y"}}}',
+      '{"version": 1}',
+    ]) {
+      writeFileSync(keysFile, text, { mode: 0o600 });
+      for (const extra of [[], ["--client-id", "TEST123"]]) {
+        const h = harness({});
+        const args = ["logout", "--token-file", tokenFile, "--forget-keys", ...extra];
+        expect(await runCli(args, h.io), `${text} ${extra.join(" ")}`).toBe(1);
+        expect(h.err.join("\n")).toContain(`${keysFile} is not a TradeSmart saved-keys file`);
+        expect(h.err.join("\n")).not.toContain("Run `npx tradesmart logout");
+        expect(readFileSync(keysFile, "utf8")).toBe(text);
+      }
+    }
+  });
+
+  it("logout never removes a --token-file that is not a token file", async () => {
+    const other = path.join(dir, "token.json");
+    for (const text of ['{"token": "x", "client_id": "y", "refresh_token": "z"}', "not json"]) {
+      writeFileSync(other, text, { mode: 0o600 });
+      const h = harness({});
+      expect(await runCli(["logout", "--token-file", other], h.io)).toBe(1);
+      expect(h.err.join("\n")).toContain(`${other} is not a TradeSmart token file`);
+      expect(h.out).toEqual([]);
+      expect(readFileSync(other, "utf8")).toBe(text);
+    }
+  });
+
+  it("forgetting one client id in an unusable saved-keys file exits 1 and advises forgetting all", async () => {
+    const keysFile = path.join(dir, "credentials.json");
+    writeFileSync(keysFile, '{"version": 9, "clients": {}}', { mode: 0o600 });
     const h = harness({});
     const args = ["logout", "--token-file", tokenFile, "--forget-keys", "--client-id", "TEST123"];
     expect(await runCli(args, h.io)).toBe(1);
     expect(h.err[0]).toMatch(/^Cannot forget the keys of TEST123: .+ Run `npx tradesmart logout/);
-    expect(readFileSync(keysFile, "utf8")).toBe("{bad");
+    expect(readFileSync(keysFile, "utf8")).toBe('{"version": 9, "clients": {}}');
   });
 
   it("--client-id without --forget-keys, or blank, exits 2 and removes nothing", async () => {
-    writeFileSync(tokenFile, "{}", { mode: 0o600 });
+    writeFileSync(tokenFile, TOKEN_FILE_TEXT, { mode: 0o600 });
     const h = harness({});
     expect(
       await runCli(["logout", "--token-file", tokenFile, "--client-id", "TEST123"], h.io),
@@ -799,15 +921,25 @@ describe("token-path and logout", () => {
     expect(existsSync(tokenFile)).toBe(true);
   });
 
-  it.runIf(posix)("a token file that cannot be removed exits 1", async () => {
+  it.runIf(posix)("a directory in place of the token file is not removed: exit 1", async () => {
     const file = path.join(dir, "a-directory");
     mkdirSync(file);
     writeFileSync(path.join(file, "inside"), "x");
     chmodSync(file, 0o700);
     const h = harness({});
-    // unlink of a non-empty directory fails with EISDIR / EPERM on every POSIX system.
     expect(await runCli(["logout", "--token-file", file], h.io)).toBe(1);
-    expect(h.err[0]).toMatch(/^Could not remove the saved login at /);
+    expect(h.err[0]).toBe(
+      `Nothing removed: ${file} is not a TradeSmart token file (another program may use this name), so it was left as it is.`,
+    );
+    expect(existsSync(path.join(file, "inside"))).toBe(true);
+  });
+
+  it.runIf(posix)("a token file that cannot be read or removed exits 1 naming why", async () => {
+    const file = path.join(dir, "loop.json");
+    symlinkSync(file, file); // a link to itself: ELOOP
+    const h = harness({});
+    expect(await runCli(["logout", "--token-file", file], h.io)).toBe(1);
+    expect(h.err[0]).toBe(`Could not remove the saved login at ${file} (ELOOP).`);
   });
 });
 

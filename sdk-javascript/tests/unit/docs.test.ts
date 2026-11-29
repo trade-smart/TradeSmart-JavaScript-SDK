@@ -4,12 +4,14 @@
 // no relative link and states the behaviour level, the public text names no internal material and
 // no other broker, and the CommonJS example runs under Node from the built `dist/`.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { SDK_DIR, sdkFile } from "../helpers/repo-files.js";
 
-const ROOT = path.resolve(import.meta.dirname, "..", "..");
+const ROOT = SDK_DIR;
 const REPO = path.resolve(ROOT, "..");
 
 const DOC_FILES = [
@@ -53,6 +55,8 @@ const PUBLIC_TEXT_FILES = [
   "repo-root/README.md",
   "repo-root/CONTRIBUTING.md",
   "repo-root/SECURITY.md",
+  "repo-root/docs/README.md",
+  "repo-root/docs/api-access.md",
   "repo-root/CODE_OF_CONDUCT.md",
   "repo-root/.github/PULL_REQUEST_TEMPLATE.md",
   "repo-root/.github/ISSUE_TEMPLATE/bug_report.yml",
@@ -61,7 +65,7 @@ const PUBLIC_TEXT_FILES = [
 ];
 
 function read(rel: string): string {
-  return readFileSync(path.join(ROOT, rel), "utf8");
+  return readFileSync(sdkFile(rel), "utf8");
 }
 
 /** The first Markdown heading line (a logo block may come before it). */
@@ -92,7 +96,7 @@ function tsBlocks(text: string): { line: number; code: string }[] {
 
 describe("documentation files", () => {
   it("exist", () => {
-    const missing = [...PUBLIC_TEXT_FILES].filter((rel) => !existsSync(path.join(ROOT, rel)));
+    const missing = [...PUBLIC_TEXT_FILES].filter((rel) => !existsSync(sdkFile(rel)));
     expect(missing).toEqual([]);
   });
 
@@ -268,7 +272,9 @@ describe("public text", () => {
     // A long unbroken run of letters and digits would be a pasted token or key.
     // (letters and digits mixed, so heading anchors and long words are not flagged)
     const token = /\b(?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{32,}\b/;
-    const bad = PUBLIC_TEXT_FILES.filter((rel) => token.test(read(rel)));
+    // The checksum worked example of docs/api-access.md is SHA-256 of its own synthetic inputs.
+    const example = createHash("sha256").update("ABC123x1y2z3").digest("hex");
+    const bad = PUBLIC_TEXT_FILES.filter((rel) => token.test(read(rel).replaceAll(example, "")));
     expect(bad).toEqual([]);
   });
 });
@@ -284,15 +290,8 @@ describe("examples", () => {
 });
 
 describe("commonjs-require.cjs", () => {
-  beforeAll(() => {
-    // The example loads the package from `dist/`; build it so the run is never stale.
-    execFileSync(
-      process.execPath,
-      [path.join(ROOT, "node_modules", "typescript", "bin", "tsc"), "-p", "tsconfig.build.json"],
-      { cwd: ROOT, stdio: "pipe" },
-    );
-  }, 180_000);
-
+  // The example loads the package from `dist/`, built once for the whole run by the vitest
+  // globalSetup (tests/setup/global-build.ts); no test builds or skips on its own.
   it("loads TradeSmart with require('tradesmart') from the built package", () => {
     const version = (JSON.parse(read("package.json")) as { version: string }).version;
     // Node resolves the package's own name through its `exports` (self-reference), and
@@ -334,21 +333,37 @@ describe("login hint", () => {
 describe("abort after hand-over on a write (design §7.8)", () => {
   const read = (f: string): string => readFileSync(path.join(ROOT, "docs", f), "utf8");
 
-  it("orders.md does not list an abort among the causes of OrderStatusUnknownError", () => {
+  const pinned =
+    /An \*\*abort after the request was handed over\*\* on a write rejects with `OrderStatusUnknownError`; its `abortReason` holds the signal's reason/;
+
+  it("orders.md: an abort after the hand-over is OrderStatusUnknownError with abortReason", () => {
     const text = read("orders.md").replace(/\s+/g, " ");
-    const m = /\(([^)]*)\) the call rejects with \*\*`OrderStatusUnknownError`\*\*/.exec(text);
-    expect(m).not.toBeNull();
-    expect(m?.[1]).not.toMatch(/abort/i);
-    expect(text).toMatch(/abort after the request was handed over[^.]*signal's own reason/i);
+    expect(text).toMatch(pinned);
+    expect(text).not.toMatch(/rejects? with the abort reason; the order may/);
+    expect(text).not.toMatch(/is not an SDK error/);
   });
 
-  it("errors.md does not list an abort among the causes of OrderStatusUnknownError", () => {
+  it("errors.md: an abort after the hand-over is OrderStatusUnknownError with abortReason", () => {
     const text = read("errors.md").replace(/\s+/g, " ");
-    const start = text.indexOf("A state-changing call rejects with `OrderStatusUnknownError`");
-    expect(start).toBeGreaterThanOrEqual(0);
-    const list = text.slice(start, text.indexOf(" An abort after", start));
-    expect(list).not.toMatch(/abort/i);
-    expect(text).toMatch(/An abort after the request was handed over is not an SDK error/);
+    expect(text).toMatch(pinned);
+    expect(text).not.toMatch(/is not an SDK error/);
+    expect(text).toMatch(
+      /\| `OrderStatusUnknownError` \| `endpoint`, `httpStatus`, [^|]*`abortReason`/,
+    );
+  });
+
+  it("logging.md: the WARNING of an abort after the hand-over, with the GTT and OCO hint", () => {
+    const text = read("logging.md").replace(/\s+/g, " ");
+    expect(text).toMatch(
+      /for one raised by an abort after the request was handed over the line reads "outcome unknown - check orders\(\)" \(a GTT or OCO write: "check pending_gtts\(\)"\)/,
+    );
+  });
+
+  it("architecture.md: an abort after the hand-over on a write is OrderStatusUnknownError", () => {
+    const text = read("architecture.md").replace(/\s+/g, " ");
+    expect(text).toMatch(
+      /after, a write rejects with `OrderStatusUnknownError` \(the signal's reason as `abortReason`\)/,
+    );
   });
 });
 
@@ -380,7 +395,59 @@ describe("phase-2 pages", () => {
 });
 
 describe("package metadata and the Node floor", () => {
-  const pkg = JSON.parse(read("package.json")) as { engines: { node: string } };
+  const pkg = JSON.parse(read("package.json")) as {
+    engines: { node: string };
+    sideEffects: boolean | string[];
+    publishConfig?: unknown;
+    scripts: Record<string, string>;
+  };
+
+  it("marks only the testing entry as having side effects", () => {
+    expect(pkg.sideEffects).toEqual(["./dist/testing/**"]);
+  });
+
+  it("cleans and builds before packing, and checks the package before publishing", () => {
+    expect(pkg.scripts["prepack"]).toBe(
+      "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && npm run build",
+    );
+    expect(pkg.scripts["prepublishOnly"]).toBe("npm run pack:check");
+  });
+
+  it("sets no publishConfig: trusted publishing in the release workflow adds provenance", () => {
+    expect(pkg).not.toHaveProperty("publishConfig");
+    const release = readFileSync(
+      path.join(REPO, ".github", "workflows", "javascript-release.yml"),
+      "utf8",
+    );
+    expect(release).toContain("id-token: write");
+    expect(release).toMatch(/npm publish \S+ --access public/);
+  });
+
+  it("maps every package entry point to its source, so type-checking never needs dist/", () => {
+    // A fresh checkout (CI, the exported repository) has no dist/: an entry point missing here
+    // would resolve through package.json "exports" to dist/*.d.ts and fail there.
+    const exportsMap = (JSON.parse(read("package.json")) as { exports: Record<string, unknown> })
+      .exports;
+    const config = JSON.parse(read("tsconfig.json")) as {
+      compilerOptions: { paths: Record<string, string[]> };
+    };
+    const names = Object.keys(exportsMap).map((sub) =>
+      sub === "." ? "tradesmart" : `tradesmart/${sub.slice(2)}`,
+    );
+    expect(Object.keys(config.compilerOptions.paths).sort()).toEqual(names.sort());
+    for (const [name, [target]] of Object.entries(config.compilerOptions.paths)) {
+      expect(target, name).toMatch(/^\.\/src\/.*index\.ts$/);
+      expect(existsSync(path.join(ROOT, target ?? "")), name).toBe(true);
+    }
+  });
+
+  it("ships no source maps", () => {
+    const build = JSON.parse(read("tsconfig.build.json")) as {
+      compilerOptions: Record<string, unknown>;
+    };
+    expect(build.compilerOptions["sourceMap"]).toBe(false);
+    expect(build.compilerOptions).not.toHaveProperty("declarationMap");
+  });
 
   it("declares the Node floor undici 8 needs (22.19), not the older 22.12", () => {
     expect(pkg.engines.node).toBe(">=22.19");

@@ -22,9 +22,12 @@ import {
   ResponseParseError,
   ServerError,
 } from "../../src/errors.js";
+import { TradeSmart } from "../../src/client.js";
 import { defaultInstrumentsDir } from "../../src/instruments/download.js";
 import { getParsedRows } from "../../src/instruments/cache.js";
+import { MAX_SCRIPT_MASTER_BYTES, MAX_UNPACKED_BYTES } from "../../src/transport/limits.js";
 import { VERSION } from "../../src/version.js";
+import { StreamingDispatcher } from "../helpers/streaming-dispatcher.js";
 import {
   NSE_TEXT,
   scriptMasterClient,
@@ -141,6 +144,85 @@ describe("download and parse", () => {
     expect(await s.client.downloadInstruments("NSE", { destDir: dest })).toBe(
       path.join(dest, "NSE_symbols.txt"),
     );
+  });
+});
+
+describe("size limits and the download deadline", () => {
+  /** The zip with the central directory's uncompressed size of every member set to `size`. */
+  function declaringSize(zip: Uint8Array, size: number): Uint8Array {
+    const out = zip.slice();
+    const view = new DataView(out.buffer);
+    let patched = 0;
+    for (let i = 0; i + 46 <= out.length; i += 1) {
+      if (view.getUint32(i, true) === 0x02014b50) {
+        view.setUint32(i + 24, size, true);
+        patched += 1;
+      }
+    }
+    expect(patched).toBe(1);
+    return out;
+  }
+
+  /** A client on `dispatcher` with its own empty instruments folder. */
+  function streamed(
+    dispatcher: StreamingDispatcher,
+    config: { readTimeout?: number } = {},
+  ): { client: TradeSmart; dir: string } {
+    const dir = mkdtempSync(path.join(tmpdir(), "tradesmart-sm-"));
+    temps.push(dir);
+    const client = new TradeSmart("TEST123", {
+      config: { scriptMasterBaseUrl: "https://sm.example.test", instrumentsDir: dir, ...config },
+      httpDispatcher: dispatcher,
+    });
+    return { client, dir };
+  }
+
+  it("a member declaring more than MAX_UNPACKED_BYTES is refused before inflating; nothing is written", async () => {
+    expect(2 ** 31).toBeGreaterThan(MAX_UNPACKED_BYTES);
+    const zip = declaringSize(zipOf({ "NSE_symbols.txt": NSE_TEXT }), 2 ** 31);
+    const s = sm([{ body: zip }]);
+    const e = await reject(s.client.downloadInstruments("NSE"));
+    expect(e).toBeInstanceOf(ResponseParseError);
+    expect((e as Error).message).toContain("too large");
+    expect(existsSync(s.file)).toBe(false);
+    expect(readdirSync(s.dir)).toEqual([]);
+  });
+
+  it("a download body above MAX_SCRIPT_MASTER_BYTES (streamed) is a ResponseParseError; nothing is written", async () => {
+    const oneMiB = Buffer.alloc(1024 * 1024);
+    const chunks = function* (): Iterable<Uint8Array> {
+      for (let i = 0; i < MAX_SCRIPT_MASTER_BYTES / oneMiB.length; i += 1) yield oneMiB;
+      yield Buffer.from("x");
+    };
+    const dispatcher = new StreamingDispatcher({ chunks });
+    const { client, dir } = streamed(dispatcher);
+    try {
+      const e = await reject(client.downloadInstruments("NSE"));
+      expect(e).toBeInstanceOf(ResponseParseError);
+      expect((e as Error).message).toContain("too large");
+      expect(dispatcher.stats.aborted).toBe(true);
+      expect(dispatcher.stats.requests).toBe(1);
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("the download has its own deadline (SCRIPT_MASTER_DEADLINE_MS), not the REST one", async () => {
+    // The zip arrives in 8 pieces 60 ms apart (>= 480 ms), past the REST deadline of a client
+    // with readTimeout 0.05 s (300 ms): a slow link still completes the download.
+    const zip = zipOf({ "NSE_symbols.txt": NSE_TEXT });
+    const step = Math.ceil(zip.length / 8);
+    const pieces = Array.from({ length: 8 }, (_, i) => zip.subarray(i * step, (i + 1) * step));
+    const dispatcher = new StreamingDispatcher({ chunks: () => pieces, chunkDelayMs: 60 });
+    const { client } = streamed(dispatcher, { readTimeout: 0.05 });
+    try {
+      const file = await client.downloadInstruments("NSE");
+      expect(readFileSync(file, "utf8")).toBe(NSE_TEXT);
+      expect(dispatcher.stats.aborted).toBe(false);
+    } finally {
+      await client.close();
+    }
   });
 });
 

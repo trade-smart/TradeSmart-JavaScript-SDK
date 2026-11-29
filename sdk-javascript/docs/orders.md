@@ -243,10 +243,10 @@ timeout, a connection dropped after sending, a gateway error page, an unreadable
 failure after the connection opened) the call rejects with
 **`OrderStatusUnknownError`**. The order may exist.
 
-An **abort after the request was handed over** is not an SDK error: the call rejects with the
-signal's own reason, logs the outcome `unknown` with a WARNING, and never resends the order. Handle
-it exactly like `OrderStatusUnknownError`: check `orders()` (a GTT or OCO: `pendingGtts()`) before sending
-anything again.
+An **abort after the request was handed over** on a write rejects with `OrderStatusUnknownError`;
+its `abortReason` holds the signal's reason. The call logs the outcome `unknown` with a WARNING and
+never resends the order: check `orders()` (a GTT or OCO: `pendingGtts()`) before sending anything
+again.
 
 A failure that provably happened _before_ sending (cannot connect, connect timeout, no free
 connection) rejects with `NetworkError` or `RequestTimeoutError` instead: nothing was sent, so trying
@@ -395,8 +395,9 @@ size, freeze quantity, quantity or slice limits; `RequestValidationError` for a 
 `ConfigurationError` when the rate-limit settings would stop the order part-way; `RateLimitError`
 when the current minute has no room for all the slices. Sending stops at the first failure. A
 definite one comes back as `{ complete: false, error }` with the slices placed so far; an ambiguous
-one rejects with `OrderStatusUnknownError` carrying `slicedResult`. An abort or any other interruption
-stops further slices and rejects with the original value.
+one rejects with `OrderStatusUnknownError` carrying `slicedResult`; so does an abort after a slice
+was handed over (its `abortReason` holds the signal's reason). An abort before a slice was handed
+over, or any other interruption, stops further slices and rejects with the original value.
 
 ## GTT orders
 
@@ -572,17 +573,24 @@ tokens are never logged.
 
 Every method accepts `{ signal }`. Aborted **before** the request was sent (validation, a rate-limit
 wait, waiting for a connection), nothing is sent and the call rejects with the signal's reason.
-Aborted **after** sending started on an order call, the outcome is unknown: the call logs `unknown`,
-warns, and rejects with the abort reason; the order may have been executed and is never resent. On a
-read the abort reason is thrown and nothing is retried.
+Aborted **after** sending started on a write, the outcome is unknown: the call logs `unknown`, warns,
+and rejects with `OrderStatusUnknownError`, whose `abortReason` is the signal's reason; the order may
+have been executed and is never resent. On a read the abort reason is thrown and nothing is retried.
 
 ```ts
-import { TradeSmart } from "tradesmart";
+import { OrderStatusUnknownError, TradeSmart } from "tradesmart";
 
 const client = TradeSmart.fromEnv();
 try {
   const orders = await client.orders({ signal: AbortSignal.timeout(5000) });
   console.log(orders.length);
+  try {
+    await client.cancelOrder("THE_ORDER_ID", { signal: AbortSignal.timeout(5000) });
+  } catch (error) {
+    if (!(error instanceof OrderStatusUnknownError)) throw error;
+    // abortReason is the TimeoutError when the timeout fired after the request was sent.
+    console.error("Outcome unknown, check orders() before retrying:", error.abortReason);
+  }
 } finally {
   await client.close();
 }

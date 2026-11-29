@@ -300,12 +300,18 @@ describe("placeSlicedOrder: abort", () => {
       });
     };
     const error = await failure(s.client.placeSlicedOrder(ORDER, { signal: controller.signal }));
-    const message = (error as Error).message;
-    expect(message.startsWith("interrupted\n")).toBe(true);
-    expect(message).toContain("slice 2 of 3 may have been sent");
-    expect(message).toContain("(order ids: 26111500000001)");
-    expect(message).toContain("Check orders() before sending anything again.");
-    expect((error as Error).stack).toContain(message);
+    expect(error).toBeInstanceOf(OrderStatusUnknownError);
+    expect((error as OrderStatusUnknownError).abortReason).toBe(controller.signal.reason);
+    expect((error as Error).message).toBe(
+      "PlaceOrder: order status unknown: aborted after the request was sent; check orders() " +
+        "before retrying; placeSlicedOrder: slice 2 of 3 has an unknown outcome; 1 slice(s) " +
+        "placed (1755 of 3965), nothing more was sent. Check orders() before sending anything again.",
+    );
+    expect((error as OrderStatusUnknownError).slicedResult).toMatchObject({
+      orderIds: ["26111500000001"],
+      placedQuantity: 1755,
+      complete: false,
+    });
     expect(placeCount(s)).toBe(2);
     const infoLines = s.lines
       .filter((l) => l.ctx?.logger === "tradesmart.orders")

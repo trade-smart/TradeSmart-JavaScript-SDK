@@ -5,6 +5,7 @@ import { OrderStatusUnknownError } from "../errors.js";
 import { checkHint } from "./classify.js";
 import type { WirePayload } from "./codec.js";
 import type { Logger } from "./log.js";
+import { cleanServerText } from "./redact.js";
 
 /** The result words, decided in this order: accepted, unknown, not_sent, rejected. */
 export type OutcomeWord = "accepted" | "unknown" | "not_sent" | "rejected";
@@ -52,13 +53,14 @@ function idKey(endpoint: string): string {
 
 /**
  * The id the line names: the acknowledgement's id (trimmed, when it is a non-blank string), else
- * the payload's `norenordno` (GTT writes: `al_id`), else `-`.
+ * the payload's `norenordno` (GTT writes: `al_id`), else `-`; control and bidi characters become
+ * spaces and a long id is cut (`cleanServerText`).
  */
 export function outcomeId(endpoint: string, payload: WirePayload, ackId: unknown): string {
-  if (typeof ackId === "string" && ackId.trim() !== "") return ackId.trim();
+  if (typeof ackId === "string" && ackId.trim() !== "") return cleanServerText(ackId.trim());
   const key = GTT_WRITES.has(endpoint) ? "al_id" : "norenordno";
   for (const [name, value] of payload) {
-    if (name === key && typeof value === "string" && value !== "") return value;
+    if (name === key && typeof value === "string" && value !== "") return cleanServerText(value);
   }
   return "-";
 }

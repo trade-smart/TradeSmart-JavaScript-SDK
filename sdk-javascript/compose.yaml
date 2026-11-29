@@ -10,37 +10,41 @@
 
 x-sdk: &sdk
   working_dir: /repo/sdk-javascript
-  environment:
-    # Passed through from the host only when set there (live tests are opt-in).
-    - TRADESMART_LIVE_TESTS
-    - TRADESMART_LIVE_ORDER_TESTS
-    - TRADESMART_LIVE_ORDER_ACCOUNT
-    - TRADESMART_LIVE_ORDER_OUTSIDE_HOURS
-    - TRADESMART_LIVE_ORDER_FUNDED
-    - TRADESMART_LIVE_ORDER_FILLS
-    - TRADESMART_LIVE_ORDER_MAX_BALANCE
-    - TRADESMART_LIVE_ORDER_UAT_IGNORE_OPEN
-    - TRADESMART_LIVE_ORDER_UAT_MATRIX
-    - TRADESMART_UAT_RUN_ID
-    - TRADESMART_LIVE_MOCK_SESSION
-    - TRADESMART_LIVE_MOCK_CONFIRM
-    - TRADESMART_CLIENT_ID
-    - TRADESMART_ACCESS_TOKEN
-    - TRADESMART_APP_KEY
-    - TRADESMART_SECRET_KEY
-    - TRADESMART_BASE_URL
-    - TRADESMART_ENV
-    - TRADESMART_ENV_BASE_URL
-    - TRADESMART_ENV_WS_URL
-    - TRADESMART_ENV_AUTHORIZE_URL
-    - TRADESMART_ENV_SCRIPT_MASTER_URL
-    - TRADESMART_ENV_APP_KEY
-    - TRADESMART_ENV_SECRET_KEY
-    - TRADESMART_TOKEN_FILE
+
+# Live-test and login variables, passed through from the host only when set there (live tests are
+# opt-in). Only `dev` and `login` get them, together with the saved-login volume: node22 and node24
+# install and run every dev package and never see a credential or the saved login token.
+x-live-env: &live-env
+  - TRADESMART_LIVE_TESTS
+  - TRADESMART_LIVE_ORDER_TESTS
+  - TRADESMART_LIVE_ORDER_ACCOUNT
+  - TRADESMART_LIVE_ORDER_OUTSIDE_HOURS
+  - TRADESMART_LIVE_ORDER_FUNDED
+  - TRADESMART_LIVE_ORDER_FILLS
+  - TRADESMART_LIVE_ORDER_MAX_BALANCE
+  - TRADESMART_LIVE_ORDER_UAT_IGNORE_OPEN
+  - TRADESMART_LIVE_ORDER_UAT_MATRIX
+  - TRADESMART_UAT_RUN_ID
+  - TRADESMART_LIVE_MOCK_SESSION
+  - TRADESMART_LIVE_MOCK_CONFIRM
+  - TRADESMART_CLIENT_ID
+  - TRADESMART_ACCESS_TOKEN
+  - TRADESMART_APP_KEY
+  - TRADESMART_SECRET_KEY
+  - TRADESMART_BASE_URL
+  - TRADESMART_ENV
+  - TRADESMART_ENV_BASE_URL
+  - TRADESMART_ENV_WS_URL
+  - TRADESMART_ENV_AUTHORIZE_URL
+  - TRADESMART_ENV_SCRIPT_MASTER_URL
+  - TRADESMART_ENV_APP_KEY
+  - TRADESMART_ENV_SECRET_KEY
+  - TRADESMART_TOKEN_FILE
 
 services:
   dev:
     <<: *sdk
+    environment: *live-env
     build:
       context: .
       args:
@@ -64,7 +68,6 @@ services:
     volumes:
       - ..:/repo
       - node_modules_22:/repo/sdk-javascript/node_modules
-      - tradesmart-login:/root/.config/tradesmart
 
   node24:
     <<: *sdk
@@ -76,7 +79,6 @@ services:
     volumes:
       - ..:/repo
       - node_modules_24:/repo/sdk-javascript/node_modules
-      - tradesmart-login:/root/.config/tradesmart
 
   # Browser login from Docker with an automatic redirect (builds dist/ first; run `npm ci` once):
   #   docker compose run --rm --service-ports login --client-id <ID>
@@ -85,6 +87,7 @@ services:
   # tradesmart-login volume, shared with the Python SDK's compose project.
   login:
     <<: *sdk
+    environment: *live-env
     build:
       context: .
       args:

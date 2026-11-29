@@ -3,10 +3,16 @@
 // check, rate limit, abort check, build (body bytes and headers), send, classify, decode. Reads
 // are retried; state-changing calls are sent at most once. Order calls get one outcome line.
 import type { ClientConfig } from "../config.js";
-import { ConfigurationError, RateLimitError, TradeSmartError } from "../errors.js";
+import {
+  ConfigurationError,
+  OrderStatusUnknownError,
+  RateLimitError,
+  TradeSmartError,
+} from "../errors.js";
 import { CLOSED_MESSAGE, type HttpTransport } from "../transport/http.js";
 import { isHookFailure, mapFailure, TransportFailure } from "../transport/failures.js";
-import { classifyResponse, type ClassifyResult } from "./classify.js";
+import { RESPONSE_TOO_LARGE } from "../transport/limits.js";
+import { checkHint, classifyResponse, type ClassifyResult } from "./classify.js";
 import { encodeJData, type WirePayload } from "./codec.js";
 import { noopLogger, type Logger } from "./log.js";
 import type { RateGroup } from "./names.js";
@@ -73,14 +79,24 @@ function isAbort(signal: AbortSignal | undefined, error: unknown): boolean {
   return signal !== undefined && signal.aborted && error === signal.reason;
 }
 
+/** A state-changing call aborted after the hand-over: it may have been executed (design §7.8). */
+function abortedAfterSend(endpoint: string, reason: unknown): OrderStatusUnknownError {
+  return new OrderStatusUnknownError(
+    endpoint,
+    `aborted after the request was sent; check ${checkHint(endpoint)} before retrying`,
+    { abortReason: reason },
+  );
+}
+
 /**
  * Execute one call. Order endpoints log one outcome line (§5.6): `accepted` when it returns;
  * `unknown` + WARNING for `OrderStatusUnknownError`; `not_sent` when nothing reached the server
  * (closed client, no or expired token, client-side rate limit, build failure, connect-phase
  * failure); `rejected` for any other SDK error. An abort before the send rejects with the
- * signal's reason and logs nothing; after the send it logs `unknown` + the outcome WARNING and
- * rejects with the reason (design §7.8). Any other non-SDK error after the send is treated the
- * same way (the order may be live).
+ * signal's reason and logs nothing; after the send a state-changing call rejects with
+ * `OrderStatusUnknownError` (the reason as `abortReason`) and logs `unknown` + the outcome
+ * WARNING (design §7.8). Any other non-SDK error after the send logs the same way and rejects
+ * unchanged (the order may be live).
  */
 export async function executeCall<T>(ctx: CallContext, spec: CallSpec<T>): Promise<T> {
   if (!isOrderEndpoint(spec.endpoint)) return run(ctx, spec, { sent: false, sentAt: 0 });
@@ -92,7 +108,10 @@ export async function executeCall<T>(ctx: CallContext, spec: CallSpec<T>): Promi
     result = await run(ctx, spec, progress);
   } catch (error) {
     const id = outcomeId(spec.endpoint, spec.payload, null);
-    if (error instanceof TradeSmartError && !isAbort(spec.signal, error)) {
+    if (error instanceof OrderStatusUnknownError && isAbort(spec.signal, error.abortReason)) {
+      // Aborted after the hand-over: the order may have been executed. Timed from the send.
+      outcome.interrupted(spec.endpoint, id, performance.now() - progress.sentAt);
+    } else if (error instanceof TradeSmartError && !isAbort(spec.signal, error)) {
       outcome.failure(spec.endpoint, error, progress.sent, id, performance.now() - started);
     } else if (progress.sent) {
       // Interrupted after the hand-over: the order may have been executed. Timed from the send.
@@ -156,14 +175,19 @@ async function run<T>(ctx: CallContext, spec: CallSpec<T>, progress: Progress): 
       });
       return spec.decode(classified);
     } catch (caught) {
-      if (isAbort(signal, caught)) throw caught;
+      if (isAbort(signal, caught)) {
+        // Before the hand-over (or on a read) the reason itself; a write may have been executed.
+        if (spec.stateChanging && progress.sent) throw abortedAfterSend(spec.endpoint, caught);
+        throw caught;
+      }
       let error = caught;
       let retryable = true;
       if (caught instanceof TransportFailure) {
         // A connect-phase failure after the hand-over still proves nothing was sent.
         progress.sent = caught.sent;
         // The caller's own dispatcher raised it: deterministic, never retried (§5.1).
-        retryable = !isHookFailure(caught.kind);
+        // An oversized body is deterministic too: a repeat would be as large.
+        retryable = !isHookFailure(caught.kind) && caught.typeName !== RESPONSE_TOO_LARGE;
         error = mapFailure(caught.kind, spec.stateChanging, spec.endpoint, caught);
       }
       if (

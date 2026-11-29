@@ -3,7 +3,7 @@
 // a private read (one open file: owner and mode are checked on that handle and the text is read
 // from it). Messages name the file, never its contents.
 import { randomBytes } from "node:crypto";
-import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import nodePath from "node:path";
 
@@ -59,6 +59,51 @@ export function privacyProblem(
     );
   }
   return null;
+}
+
+/** Longest file `recognise` reads; both files are far smaller. */
+const RECOGNISE_LIMIT = 1024 * 1024;
+
+export type FileKind = "missing" | "ours" | "foreign";
+
+/**
+ * What the file at `path` is, judged by `ours(json)` on its parsed JSON (no owner/mode check: it
+ * only decides whether the file may be removed). `missing` when there is none; `foreign` when it
+ * is not a regular file, is larger than 1 MiB, is not UTF-8 or JSON, or `ours` says no. Other
+ * operating-system errors (no permission, ...) are rethrown.
+ */
+export function recognise(path: string, ours: (data: unknown) => boolean): FileKind {
+  let fd: number;
+  try {
+    // Non-blocking, so that a named pipe in the file's place cannot hang the command (Windows
+    // has no O_NONBLOCK and no such pipes in the file system).
+    const nonBlocking = process.platform === "win32" ? 0 : constants.O_NONBLOCK;
+    fd = openSync(path, constants.O_RDONLY | nonBlocking);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    throw error;
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > RECOGNISE_LIMIT) return "foreign";
+    let data: unknown;
+    try {
+      data = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd)),
+      );
+    } catch {
+      return "foreign";
+    }
+    return ours(data) ? "ours" : "foreign";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The keys of `data` when it is a JSON object (not an array), else `null`. */
+export function objectKeys(data: unknown): ReadonlySet<string> | null {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
+  return new Set(Object.keys(data));
 }
 
 /**

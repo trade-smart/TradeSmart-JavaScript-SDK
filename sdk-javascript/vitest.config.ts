@@ -10,6 +10,9 @@ export default defineConfig({
   test: {
     include: settings.include,
     exclude: settings.exclude,
+    // Builds `dist/` once, before any worker starts, for the tests that run the built package;
+    // a failed build fails the run (tests/setup/global-build.ts).
+    globalSetup: ["tests/setup/global-build.ts"],
     setupFiles: ["tests/setup/network-block.ts", "tests/setup/token-isolation.ts"],
     pool: "forks",
     // The slowest offline tests read the whole test tree or the built SDK, or start a child Node

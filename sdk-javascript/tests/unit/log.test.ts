@@ -88,3 +88,51 @@ describe("noopLogger", () => {
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   });
 });
+
+describe("makeLog control and bidi characters", () => {
+  it("logs a message with CR and LF without them", () => {
+    const { logger, calls } = capture();
+    makeLog(logger, "tradesmart.stream").error("Stream stopped: bad\r\nFAKE LOG line");
+    expect(calls[0]?.msg).toBe("Stream stopped: bad  FAKE LOG line");
+  });
+
+  it("keeps a long message whole (no cut)", () => {
+    const { logger, calls } = capture();
+    const long = "m".repeat(3_000);
+    makeLog(logger, "tradesmart").info(long);
+    expect(calls[0]?.msg).toBe(long);
+  });
+
+  it("cleans control and bidi characters out of top-level string context values", () => {
+    const { logger, calls } = capture();
+    makeLog(logger, "tradesmart.stream").warn("Unparseable message", {
+      logger: "tradesmart.stream",
+      t: "tk\r\nFAKE\u001b[31m LOG\u202E line",
+      fields: ["lp\nx"],
+      count: 3,
+    });
+    expect(calls[0]?.ctx?.["t"]).toBe("tk  FAKE [31m LOG  line");
+    expect(calls[0]?.ctx?.["fields"]).toEqual(["lp\nx"]); // only top-level strings are cleaned
+    expect(calls[0]?.ctx?.["count"]).toBe(3);
+    expect(calls[0]?.ctx?.logger).toBe("tradesmart.stream");
+  });
+
+  it("keeps a long context string whole (no cut)", () => {
+    const { logger, calls } = capture();
+    const long = "a".repeat(2_000);
+    makeLog(logger, "tradesmart").info("x", { logger: "tradesmart", value: long });
+    expect(calls[0]?.ctx?.["value"]).toBe(long);
+  });
+
+  it("still masks a secret in a cleaned message and context", () => {
+    const { logger, calls } = capture();
+    makeLog(logger, "tradesmart").warn("a\nBearer abc123", {
+      logger: "tradesmart",
+      secretKey: "s3cret",
+      t: "x\r",
+    });
+    expect(calls[0]?.msg).toBe("a Bearer ***");
+    expect(calls[0]?.ctx?.["secretKey"]).toBe("***");
+    expect(calls[0]?.ctx?.["t"]).toBe("x ");
+  });
+});

@@ -3,13 +3,11 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { sdkFile } from "../helpers/repo-files.js";
 import type { CliIo } from "../../src/cli/io.js";
 import { runCli } from "../../src/cli/run.js";
 import { SIGNUP_PLACES, signupUrl } from "../../src/lib/links.js";
-
-const SDK_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const PLACEMENTS: readonly (readonly [string, string])[] = [
   ["repo-root/README.md", "readme"],
@@ -19,7 +17,7 @@ const PLACEMENTS: readonly (readonly [string, string])[] = [
 ];
 const SIGNUP_URL_RE = /https:\/\/signup\.tradesmartonline\.in\/[^\s)"'>]*/g;
 
-const read = (rel: string): string => readFileSync(path.join(SDK_DIR, rel), "utf8");
+const read = (rel: string): string => readFileSync(sdkFile(rel), "utf8");
 
 describe("signupUrl", () => {
   it("has the SDK tags in the documented order", () => {

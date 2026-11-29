@@ -3,12 +3,15 @@
 import http from "node:http";
 import net from "node:net";
 import type { AddressInfo } from "node:net";
+import { Readable } from "node:stream";
 import { Agent, type Dispatcher, MockAgent, errors, interceptors } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TradeSmart } from "../../src/client.js";
 import { ClientConfig, type ClientConfigInit } from "../../src/config.js";
 import {
   ConfigurationError,
   NetworkError,
+  OrderStatusUnknownError,
   RequestTimeoutError,
   ServerError,
   TradeSmartError,
@@ -22,7 +25,17 @@ import {
   mapFailure,
 } from "../../src/transport/failures.js";
 import { HttpTransport, type PreparedRequest } from "../../src/transport/http.js";
+import {
+  MAX_RESPONSE_BYTES,
+  MAX_SCRIPT_MASTER_BYTES,
+  MAX_TIMER_MS,
+  MAX_UNPACKED_BYTES,
+  SCRIPT_MASTER_DEADLINE_MS,
+  WS_MAX_PAYLOAD,
+  responseDeadlineMs,
+} from "../../src/transport/limits.js";
 import { loadVector } from "../conformance/vectors.js";
+import { StreamingDispatcher } from "../helpers/streaming-dispatcher.js";
 
 const ORIGIN = "https://api.example.test";
 const PATH = "/NorenWClientAPIv2/PlaceOrder";
@@ -100,7 +113,7 @@ describe("HttpTransport: request and response", () => {
     expect(seen[0]?.method).toBe("POST");
   });
 
-  it("sends User-Agent tradesmart-javascript/2.1.1 by default", async () => {
+  it("sends User-Agent tradesmart-javascript/2.1.2 by default", async () => {
     const agent = mockAgent();
     let ua: unknown;
     agent
@@ -111,7 +124,7 @@ describe("HttpTransport: request and response", () => {
         return { statusCode: 200, data: "{}" };
       });
     await new HttpTransport(cfg(), agent).send(prepared(), { stateChanging: false });
-    expect(ua).toBe("tradesmart-javascript/2.1.1");
+    expect(ua).toBe("tradesmart-javascript/2.1.2");
   });
 
   it("appends the SDK token to a configured userAgent", async () => {
@@ -128,11 +141,11 @@ describe("HttpTransport: request and response", () => {
     await new HttpTransport(cfg({ userAgent: "bot/1" }), agent).send(prepared(), {
       stateChanging: false,
     });
-    await new HttpTransport(cfg({ userAgent: "x tradesmart-javascript/2.1.1" }), agent).send(
+    await new HttpTransport(cfg({ userAgent: "x tradesmart-javascript/2.1.2" }), agent).send(
       prepared(),
       { stateChanging: false },
     );
-    expect(uas).toEqual(["bot/1 tradesmart-javascript/2.1.1", "x tradesmart-javascript/2.1.1"]);
+    expect(uas).toEqual(["bot/1 tradesmart-javascript/2.1.2", "x tradesmart-javascript/2.1.2"]);
   });
 
   it("passes maxRedirections 0 and the read timeout (ms) on every request", async () => {
@@ -453,6 +466,278 @@ describe("HttpTransport: onSent and abort", () => {
     );
     expect(e).toBe(reason);
     expect(calls).toBe(1);
+  });
+});
+
+describe("response limits: the deadline and the size cap", () => {
+  /** The allowed lateness past a deadline on a loaded machine (timers never fire early). */
+  const MARGIN_MS = 300;
+  const ONE_MIB = Buffer.alloc(1024 * 1024, 0x78);
+  /** `MAX_RESPONSE_BYTES + 1` bytes as 32 shared 1 MiB chunks and one more byte. */
+  const overCap = function* (): Iterable<Uint8Array> {
+    for (let i = 0; i < MAX_RESPONSE_BYTES / ONE_MIB.length; i += 1) yield ONE_MIB;
+    yield Buffer.from("x");
+  };
+  /** Headers, then one byte every readTimeout / 2, forever. */
+  const dripping = (readTimeout: number): StreamingDispatcher =>
+    new StreamingDispatcher({
+      chunks: () => [Buffer.from("{")],
+      chunkDelayMs: (readTimeout * 1000) / 2,
+      endless: true,
+    });
+  function client(dispatcher: Dispatcher, init: ClientConfigInit = {}): TradeSmart {
+    const c = new TradeSmart("TEST123", {
+      accessToken: "synthetic-token",
+      config: cfg({ maxRetries: 0, ...init }),
+      httpDispatcher: dispatcher,
+    });
+    closers.push(() => c.close());
+    return c;
+  }
+  const LIMIT_BUY = {
+    exchange: "NSE",
+    tradingsymbol: "ACC-EQ",
+    quantity: 1,
+    transactionType: "BUY",
+    product: "CNC",
+    orderType: "LIMIT",
+    price: "2000.05",
+  } as const;
+  const OCO = {
+    exchange: "NSE",
+    tradingsymbol: "RELIANCE-EQ",
+    transactionType: "BUY",
+    quantity: 1,
+    product: "CNC",
+    stopLoss: { triggerValue: "1430", price: "1440" },
+    target: { triggerValue: "1170", price: "1160" },
+  } as const;
+  const writes: [string, (c: TradeSmart) => Promise<unknown>, string][] = [
+    ["placeOrder", (c) => c.placeOrder(LIMIT_BUY), "check orders()"],
+    ["placeOco", (c) => c.placeOco(OCO), "check pending_gtts()"],
+  ];
+
+  it("the limits are fixed values; the deadline is 6 x readTimeout in ms, clamped like every timer", () => {
+    expect(responseDeadlineMs(cfg())).toBe(60_000);
+    expect(responseDeadlineMs(cfg({ readTimeout: 0.05 }))).toBe(300);
+    expect(responseDeadlineMs(cfg({ readTimeout: 1e7 }))).toBe(MAX_TIMER_MS);
+    expect(MAX_TIMER_MS).toBe(2_147_483_647);
+    expect(MAX_RESPONSE_BYTES).toBe(32 * 1024 * 1024);
+    expect(MAX_SCRIPT_MASTER_BYTES).toBe(256 * 1024 * 1024);
+    expect(MAX_UNPACKED_BYTES).toBe(512 * 1024 * 1024);
+    expect(SCRIPT_MASTER_DEADLINE_MS).toBe(300_000);
+    expect(WS_MAX_PAYLOAD).toBe(1024 * 1024);
+  });
+
+  it("a body dripping one byte every readTimeout / 2 fails at the deadline: read_timeout, request torn down", async () => {
+    const d = dripping(0.05);
+    const t = new HttpTransport(cfg({ readTimeout: 0.05 }), d);
+    const started = performance.now();
+    const f = failure(await caught(t.send(prepared(), { stateChanging: true })));
+    const elapsed = performance.now() - started;
+    expect(f.kind).toBe("read_timeout");
+    expect(f.sent).toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(290);
+    expect(elapsed).toBeLessThan(300 + MARGIN_MS);
+    expect(d.stats.chunksSent).toBeGreaterThan(2); // the body was flowing all along
+    expect(d.stats.aborted).toBe(true);
+  });
+
+  it.each(writes)(
+    "%s on a dripping body is OrderStatusUnknownError within the deadline + 300 ms, sent once",
+    async (_name, call, hint) => {
+      const d = dripping(0.05);
+      const c = client(d, { readTimeout: 0.05 });
+      const started = performance.now();
+      const e = await caught(call(c));
+      expect(performance.now() - started).toBeLessThan(300 + MARGIN_MS);
+      expect(e).toBeInstanceOf(OrderStatusUnknownError);
+      expect((e as Error).message).toContain(hint);
+      expect(d.stats.requests).toBe(1);
+    },
+  );
+
+  it("orders() on a dripping body is the read-timeout error (RequestTimeoutError)", async () => {
+    const c = client(dripping(0.05), { readTimeout: 0.05 });
+    const started = performance.now();
+    const e = await caught(c.orders());
+    expect(performance.now() - started).toBeLessThan(300 + MARGIN_MS);
+    expect(e).toBeInstanceOf(RequestTimeoutError);
+    expect((e as Error).message).toBe("OrderBook: request timed out");
+  });
+
+  it("a dispatcher that never answers and ignores abort still fails at the deadline", async () => {
+    const d = new StreamingDispatcher({
+      headersAfterMs: null,
+      chunks: () => [],
+      ignoreAbort: true,
+    });
+    const t = new HttpTransport(cfg({ readTimeout: 0.05 }), d);
+    const started = performance.now();
+    const f = failure(await caught(t.send(prepared(), { stateChanging: false })));
+    expect(f.kind).toBe("read_timeout");
+    expect(performance.now() - started).toBeLessThan(300 + MARGIN_MS);
+  });
+
+  it("a per-call deadlineMs replaces the default: a longer one lets a slow body finish", async () => {
+    // 10 chunks 50 ms apart (>= 500 ms) against a 300 ms default deadline (readTimeout 0.05 s).
+    const slow = new StreamingDispatcher({
+      chunks: () => Array.from({ length: 10 }, () => Buffer.from("x")),
+      chunkDelayMs: 50,
+    });
+    const r = await new HttpTransport(cfg({ readTimeout: 0.05 }), slow).send(prepared(), {
+      stateChanging: false,
+      deadlineMs: 10_000,
+    });
+    expect(r.bodyText).toBe("x".repeat(10));
+  });
+
+  it("a per-call deadlineMs replaces the default: a shorter one fails sooner", async () => {
+    const t = new HttpTransport(cfg(), dripping(0.05)); // default deadline 60 s
+    const started = performance.now();
+    const f = failure(await caught(t.send(prepared(), { stateChanging: false, deadlineMs: 150 })));
+    expect(f.kind).toBe("read_timeout");
+    expect(performance.now() - started).toBeLessThan(150 + MARGIN_MS);
+  });
+
+  it("the caller's abort keeps priority over the deadline", async () => {
+    const t = new HttpTransport(cfg({ readTimeout: 0.05 }), dripping(0.05));
+    const ac = new AbortController();
+    const reason = new Error("caller stop");
+    setTimeout(() => {
+      ac.abort(reason);
+    }, 60);
+    expect(await caught(t.send(prepared(), { stateChanging: true, signal: ac.signal }))).toBe(
+      reason,
+    );
+  });
+
+  it.each(writes)(
+    "%s aborted while its body streams (before the deadline) is OrderStatusUnknownError with abortReason, sent once",
+    async (name, _call, hint) => {
+      const d = dripping(0.05);
+      const c = client(d, { readTimeout: 0.05 });
+      const ac = new AbortController();
+      const reason = new Error("caller stop");
+      setTimeout(() => {
+        ac.abort(reason);
+      }, 60);
+      const e = await caught(
+        name === "placeOrder"
+          ? c.placeOrder(LIMIT_BUY, { signal: ac.signal })
+          : c.placeOco(OCO, { signal: ac.signal }),
+      );
+      expect(e).toBeInstanceOf(OrderStatusUnknownError);
+      expect((e as OrderStatusUnknownError).abortReason).toBe(reason);
+      expect((e as Error).message).toContain(hint);
+      expect(d.stats.requests).toBe(1);
+    },
+  );
+
+  it("orders() aborted while its body streams rejects with the signal's own reason", async () => {
+    const c = client(dripping(0.05), { readTimeout: 0.05 });
+    const ac = new AbortController();
+    const reason = new Error("caller stop");
+    setTimeout(() => {
+      ac.abort(reason);
+    }, 60);
+    expect(await caught(c.orders({ signal: ac.signal }))).toBe(reason);
+  });
+
+  it("a body above MAX_RESPONSE_BYTES is remote_protocol_error; the body is dropped, the request torn down", async () => {
+    const d = new StreamingDispatcher({ chunks: overCap });
+    const t = new HttpTransport(cfg(), d);
+    const f = failure(await caught(t.send(prepared(), { stateChanging: false })));
+    expect(f.kind).toBe("remote_protocol_error");
+    expect(f.sent).toBe(true);
+    expect(f.typeName).toBe("ResponseTooLarge");
+    expect(f.message).not.toContain("xx");
+    expect(d.stats.aborted).toBe(true);
+  });
+
+  it("a per-call maxBytes replaces the default cap", async () => {
+    const d = new StreamingDispatcher({ chunks: () => [Buffer.from("abc"), Buffer.from("d")] });
+    const t = new HttpTransport(cfg(), d);
+    const f = failure(await caught(t.send(prepared(), { stateChanging: false, maxBytes: 3 })));
+    expect(f.kind).toBe("remote_protocol_error");
+    expect(d.stats.aborted).toBe(true);
+  });
+
+  /** A dispatcher whose response body is a stream of the given string chunks. */
+  function stringBody(chunks: string[]): Dispatcher {
+    return {
+      request: () => Promise.resolve({ statusCode: 200, headers: {}, body: Readable.from(chunks) }),
+    } as unknown as Dispatcher;
+  }
+
+  it("a body streamed as strings is counted in bytes and copied as UTF-8", async () => {
+    const t = new HttpTransport(cfg(), stringBody(['{"stat":"Ok","a":"é', 'ü€"}']));
+    const r = await t.send(prepared(), { stateChanging: false });
+    expect(r.bodyText).toBe('{"stat":"Ok","a":"éü€"}');
+    expect(r.bodyBytes).toEqual(new TextEncoder().encode('{"stat":"Ok","a":"éü€"}'));
+  });
+
+  it("a body streamed as strings is held to maxBytes in bytes, not characters", async () => {
+    const t = new HttpTransport(cfg(), stringBody(["€€"])); // 2 characters, 6 bytes
+    const f = failure(await caught(t.send(prepared(), { stateChanging: false, maxBytes: 5 })));
+    expect(f.kind).toBe("remote_protocol_error");
+    expect(f.typeName).toBe("ResponseTooLarge");
+  });
+
+  it.each(writes)(
+    "an oversized reply: %s is OrderStatusUnknownError, sent once (maxRetries 2)",
+    async (_name, call, hint) => {
+      const d = new StreamingDispatcher({ chunks: overCap });
+      const e = await caught(call(client(d, { maxRetries: 2 })));
+      expect(e).toBeInstanceOf(OrderStatusUnknownError);
+      expect((e as Error).message).toContain(hint);
+      expect((e as Error).message).not.toContain("xx");
+      expect(d.stats.requests).toBe(1);
+    },
+  );
+
+  it("an oversized read is the protocol-error NetworkError and is never retried (maxRetries 2: 1 request)", async () => {
+    const d = new StreamingDispatcher({ chunks: overCap });
+    const read = await caught(
+      client(d, { maxRetries: 2, backoffBase: 0.001, backoffCap: 0.001 }).orders(),
+    );
+    expect(read).toBeInstanceOf(NetworkError);
+    expect((read as Error).message).toBe(
+      mapFailure("remote_protocol_error", false, "OrderBook", { typeName: "ResponseTooLarge" })
+        .message,
+    );
+    expect((read as Error).message).not.toContain("xx");
+    expect(d.stats.requests).toBe(1);
+  });
+
+  it("a body of exactly MAX_RESPONSE_BYTES is accepted", async () => {
+    const exact = function* (): Iterable<Uint8Array> {
+      for (let i = 0; i < MAX_RESPONSE_BYTES / ONE_MIB.length; i += 1) yield ONE_MIB;
+    };
+    const r = await new HttpTransport(cfg(), new StreamingDispatcher({ chunks: exact })).send(
+      prepared(),
+      { stateChanging: false },
+    );
+    expect(r.bodyBytes.length).toBe(MAX_RESPONSE_BYTES);
+  });
+
+  it("a healthy 5 MB body in 50 chunks that outlasts readTimeout resolves intact inside the default deadline", async () => {
+    // readTimeout 0.5 s, so the default deadline is 3 s. 50 x 14 ms >= 700 ms (timers never fire
+    // early) outlasts readTimeout, and leaves the deadline over 2 s of slack for a loaded machine.
+    const chunk = Buffer.alloc(100_000);
+    const chunks = (): Uint8Array[] =>
+      Array.from({ length: 50 }, (_, i) => Buffer.from(chunk.fill(i % 251)));
+    const d = new StreamingDispatcher({ chunks, chunkDelayMs: 14 });
+    const started = performance.now();
+    const r = await new HttpTransport(cfg({ readTimeout: 0.5 }), d).send(prepared(), {
+      stateChanging: true,
+    });
+    expect(performance.now() - started).toBeGreaterThan(550);
+    expect(r.bodyBytes.length).toBe(5_000_000);
+    expect(r.bodyBytes[0]).toBe(0);
+    expect(r.bodyBytes[4_999_999]).toBe(49);
+    expect(r.bodyBytes).toBeInstanceOf(Uint8Array);
+    expect(d.stats.aborted).toBe(false);
   });
 });
 

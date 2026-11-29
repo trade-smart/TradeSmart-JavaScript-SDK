@@ -6,7 +6,7 @@ import { errors, MockAgent } from "undici";
 import { AccessToken } from "../../src/auth.js";
 import { TradeSmart } from "../../src/client.js";
 import { ClientConfig, type ClientConfigInit } from "../../src/config.js";
-import { ServerError, type TradeSmartError } from "../../src/errors.js";
+import { OrderStatusUnknownError, ServerError, type TradeSmartError } from "../../src/errors.js";
 import { type CallContext, callContext } from "../../src/lib/call.js";
 import type { LogContext, Logger } from "../../src/lib/log.js";
 import { RateLimiter } from "../../src/lib/ratelimit.js";
@@ -350,8 +350,18 @@ export function invoke(
   return typed(c, options.invalid === true, signal === undefined ? {} : { signal });
 }
 
-/** The error type name the vectors use: `KeyboardInterrupt` for the interruption's own reason. */
+/**
+ * The error type name the vectors use. `KeyboardInterrupt` is the interruption: its own reason
+ * (a read, or an abort before the send), or the `OrderStatusUnknownError` whose `abortReason` is
+ * that reason (a write aborted after the send; the pinned JavaScript mapping of design §7.8).
+ */
 export function errorName(s: Scripted, error: unknown): string {
-  if (s.interrupt.signal.aborted && error === s.interrupt.signal.reason) return "KeyboardInterrupt";
+  const reason: unknown = s.interrupt.signal.aborted ? s.interrupt.signal.reason : undefined;
+  if (reason !== undefined) {
+    if (error === reason) return "KeyboardInterrupt";
+    if (error instanceof OrderStatusUnknownError && error.abortReason === reason) {
+      return "KeyboardInterrupt";
+    }
+  }
   return (error as TradeSmartError).name;
 }

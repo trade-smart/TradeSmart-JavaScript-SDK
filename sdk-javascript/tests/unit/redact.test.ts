@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { JsonNumber } from "../../src/lib/json.js";
-import { maskKeys, redactObject, redactText } from "../../src/lib/redact.js";
+import { cleanServerText, maskKeys, redactObject, redactText } from "../../src/lib/redact.js";
 
 describe("redactText", () => {
   it("masks a Bearer token", () => {
@@ -114,5 +114,64 @@ describe("maskKeys (keys only, for model raw)", () => {
       n: { susertoken: "***", x: [{ app_key: "***" }] },
       own: "***",
     });
+  });
+});
+
+describe("secret keys in any case", () => {
+  const keys = [
+    "secretKey",
+    "appKey",
+    "accessToken",
+    "refreshToken",
+    "SecretKey",
+    "secret_key",
+    "secret-key",
+    "app-key",
+    "susertoken",
+  ];
+
+  it.each(keys)("redactObject and maskKeys mask %s", (key) => {
+    expect(redactObject({ [key]: "s3cret" })).toEqual({ [key]: "***" });
+    expect(maskKeys({ [key]: "s3cret" })).toEqual({ [key]: "***" });
+  });
+
+  it.each(keys)("redactText masks %s in JSON and in key=value text", (key) => {
+    expect(redactText(`{"${key}": "s3cret"}`)).toBe(`{"${key}": "***"}`);
+    expect(redactText(`${key}=s3cret&a=1`)).toBe(`${key}=***&a=1`);
+  });
+
+  it("leaves a key that only contains a secret name's letters elsewhere alone", () => {
+    expect(redactObject({ secretKeyId: "keep", appKeys: "keep" })).toEqual({
+      secretKeyId: "keep",
+      appKeys: "keep",
+    });
+  });
+});
+
+describe("cleanServerText", () => {
+  it("turns control and bidi characters into spaces", () => {
+    expect(cleanServerText("a\r\nb\u001b[31mc\u202Ed")).toBe("a  b [31mc d");
+    expect(cleanServerText("x\u007Fy\u0085z\u2066w\u2069")).toBe("x y z w ");
+    expect(cleanServerText("\u0000\u009F\u202A\u202B\u202C\u202D\u2067\u2068")).toBe(" ".repeat(8));
+  });
+
+  it("keeps ordinary text unchanged; a tab becomes a space", () => {
+    expect(cleanServerText("Order rejected: RMS margin ₹1,250.50 short")).toBe(
+      "Order rejected: RMS margin ₹1,250.50 short",
+    );
+    expect(cleanServerText("a\tb")).toBe("a b");
+  });
+
+  it("cuts to max characters plus an ellipsis", () => {
+    expect(cleanServerText("a".repeat(600))).toBe(`${"a".repeat(500)}…`);
+    expect(cleanServerText("a".repeat(500))).toBe("a".repeat(500));
+    expect(cleanServerText("abcdef", 3)).toBe("abc…");
+    expect(cleanServerText("abc", 3)).toBe("abc");
+  });
+
+  it("never splits a surrogate pair at the cut", () => {
+    // U+1F600 is two code units: a cut between them drops the pair, a cut after it keeps it.
+    expect(cleanServerText("ab\u{1F600}cd", 3)).toBe("ab…");
+    expect(cleanServerText("a\u{1F600}cd", 3)).toBe("a\u{1F600}…");
   });
 });

@@ -19,6 +19,7 @@ import {
   forgetKeys,
   KEY_FILE_NAME,
   KeyFileError,
+  keyFileKind,
   keyFilePath,
   readSavedKeys,
   type SavedKeys,
@@ -367,10 +368,65 @@ describe("forgetKeys / deleteKeyFile", () => {
     expect(readdirSync(dir)).toEqual([]);
   });
 
-  it("deleteKeyFile removes the file whatever it holds", async () => {
+  it("deleteKeyFile removes this SDK's file, also an unusable one, and says when there is none", async () => {
     expect(await deleteKeyFile(file)).toBe(false);
-    put("garbage");
+    await saveKeys(file, "SYNTH01", { appKey: APP, secretKey: SECRET });
     expect(await deleteKeyFile(file)).toBe(true);
     expect(readdirSync(dir)).toEqual([]);
+    // Recognisably ours (a numeric `version` and a `clients` object, as this SDK writes) but not
+    // usable: still removed.
+    for (const text of [
+      doc({}, 2),
+      doc({ SYNTH01: "not an entry" }),
+      doc({ SYNTH01: { app_key: 5 } }),
+      '{"version": 1, "clients": {}, "extra": true}',
+    ]) {
+      put(text, 0o644);
+      expect(await deleteKeyFile(file), text).toBe(true);
+      expect(readdirSync(dir)).toEqual([]);
+    }
+  });
+
+  it("deleteKeyFile refuses a file that is not a saved-keys file and leaves it as it is", async () => {
+    for (const text of [
+      '{"installed":{"client_id":"x","client_secret":"y"}}',
+      "garbage",
+      "{bad",
+      "[]",
+      "null",
+      '"version"',
+      "",
+      '{"web": {"version": 1}}',
+      // Another program's file that merely has a `version` or a `clients` key.
+      '{"version": "1.0", "clients": {"x": {"client_secret": "y"}}}',
+      '{"version": 1}',
+      '{"version": 9}',
+      '{"clients": {}}',
+      '{"clients": []}',
+      '{"version": 1, "clients": []}',
+      '{"version": 1, "clients": null}',
+      '{"version": "x"}',
+    ]) {
+      put(text);
+      const failure = deleteKeyFile(file);
+      await expect(failure, text).rejects.toBeInstanceOf(KeyFileError);
+      await expect(failure).rejects.toThrow(/not a TradeSmart saved-keys file/);
+      await expect(failure).rejects.not.toThrow(/client_secret|"y"/);
+      expect(readFileSync(file, "utf8")).toBe(text);
+    }
+  });
+
+  it("keyFileKind tells missing, ours and foreign apart", () => {
+    expect(keyFileKind(file)).toBe("missing");
+    put(doc({ A: { app_key: "x" } }));
+    expect(keyFileKind(file)).toBe("ours");
+    put('{"installed":{"client_id":"x"}}');
+    expect(keyFileKind(file)).toBe("foreign");
+    put('{"version": "1.0", "clients": {}}');
+    expect(keyFileKind(file)).toBe("foreign");
+    put('{"version": 1}');
+    expect(keyFileKind(file)).toBe("foreign");
+    put(doc({}, 2));
+    expect(keyFileKind(file)).toBe("ours");
   });
 });

@@ -33,14 +33,14 @@ await client.close();
 
 ## What is logged
 
-| Level   | Logger                      | What                                                                                                                                                                                                   |
-| ------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `debug` | `tradesmart.transport`      | One line per REST call (endpoint, HTTP status, time); request payloads only with `logPayloads: true`, redacted                                                                                         |
-| `debug` | `tradesmart`                | The acknowledged GTT or OCO alert id differs from the one sent                                                                                                                                         |
-| `info`  | `tradesmart.orders`         | One line per order call: `PlaceOrder accepted order_id=26110700000001 in 42 ms` (`accepted`, `rejected`, `unknown`, `not_sent`; see [Orders](orders.md#order-logging)). Invalid parameters log no line |
-| `warn`  | `tradesmart.orders`         | Every `OrderStatusUnknownError` ("check orders() before acting"; a GTT or OCO write names `pendingGtts()`); an abort after the request was handed over                                                 |
-| `warn`  | `tradesmart.stream`, others | Connection lost and reconnect attempts; a slow consumer (merging started and ended); a cached script master used after a failed re-check; an unknown timestamp format                                  |
-| `error` | `tradesmart.stream`         | The stream stopped by a terminal error with no `onError` and no iterator to receive it; an exception thrown by your callback                                                                           |
+| Level   | Logger                      | What                                                                                                                                                                                                                                                                    |
+| ------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `debug` | `tradesmart.transport`      | One line per REST call (endpoint, HTTP status, time); request payloads only with `logPayloads: true`, redacted                                                                                                                                                          |
+| `debug` | `tradesmart`                | The acknowledged GTT or OCO alert id differs from the one sent                                                                                                                                                                                                          |
+| `info`  | `tradesmart.orders`         | One line per order call: `PlaceOrder accepted order_id=26110700000001 in 42 ms` (`accepted`, `rejected`, `unknown`, `not_sent`; see [Orders](orders.md#order-logging)). Invalid parameters log no line                                                                  |
+| `warn`  | `tradesmart.orders`         | Every `OrderStatusUnknownError` ("check orders() before acting"; a GTT or OCO write names `pendingGtts()`); for one raised by an abort after the request was handed over the line reads "outcome unknown - check orders()" (a GTT or OCO write: "check pending_gtts()") |
+| `warn`  | `tradesmart.stream`, others | Connection lost and reconnect attempts; a slow consumer (merging started and ended); a cached script master used after a failed re-check; an unknown timestamp format                                                                                                   |
+| `error` | `tradesmart.stream`         | The stream stopped by a terminal error with no `onError` and no iterator to receive it; an exception thrown by your callback                                                                                                                                            |
 
 The logger names are `tradesmart` (the root), `tradesmart.transport`, `tradesmart.orders`,
 `tradesmart.stream` and `tradesmart.instruments`.
@@ -50,6 +50,9 @@ The logger names are `tradesmart` (the root), `tradesmart.transport`, `tradesmar
 Tokens, the secret key, the app key, checksums and login codes are replaced by `***` in every message
 and context the SDK passes to your logger, and in the bodies stored on errors. Prices, symbols and
 payloads are never logged by default. Masking is by key name and pattern: values you log yourself
-under other names are not masked.
+under other names are not masked. Key names match in any case, with or without `_` or `-`
+(`secretKey`, `secret_key`). Control characters (CR, LF, escape sequences) and bidi controls in a log
+message and its top-level text values, and in server text inside an error message, are replaced by
+spaces, so a server cannot forge a log line.
 
 A logger that throws never breaks the call that logged: the exception is swallowed.

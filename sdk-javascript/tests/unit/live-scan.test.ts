@@ -18,6 +18,9 @@ const FORBIDDEN_METHODS = [
   "placeGtt",
   "modifyGtt",
   "cancelGtt",
+  "placeOco",
+  "modifyOco",
+  "cancelOco",
   "generateSession",
 ];
 
@@ -64,6 +67,9 @@ describe("scanner", () => {
     ["c.placeGtt(p)", ["placeGtt"]],
     ["c.modifyGtt(p)", ["modifyGtt"]],
     ["c.cancelGtt(id)", ["cancelGtt"]],
+    ["c.placeOco(p)", ["placeOco"]],
+    ["await c . modifyOco (id, p)", ["modifyOco"]],
+    ['c["cancelOco"](id)', ["cancelOco"]],
     ["c.generateSession(code)", ["generateSession"]],
     ["c.request('PlaceOrder', {})", ["request("]],
     ["c.request (\n'X')", ["request("]],

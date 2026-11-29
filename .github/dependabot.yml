@@ -4,6 +4,13 @@ updates:
     directory: /sdk-javascript
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      development-dependencies:
+        dependency-type: development
+      production-dependencies:
+        dependency-type: production
     ignore:
       - dependency-name: typescript
         update-types: ["version-update:semver-major"] # TypeScript 7 has no compiler API for typescript-eslint yet
@@ -11,3 +18,5 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7

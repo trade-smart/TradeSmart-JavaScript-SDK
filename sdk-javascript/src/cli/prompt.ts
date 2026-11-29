@@ -1,5 +1,6 @@
 // Line prompts for the login CLI. One reader serves every question, so lines of a piped input
-// are never lost between prompts; a hidden answer is read with the terminal output muted.
+// are never lost between prompts; a hidden answer is read with the terminal output muted and is
+// never kept in a line history.
 import readline from "node:readline";
 import { Writable } from "node:stream";
 import { CliCancelled, type PromptOptions } from "./io.js";
@@ -34,7 +35,14 @@ export function createPrompter(
 
   const start = (): void => {
     if (rl !== null) return;
-    const created = readline.createInterface({ input, output: sink, terminal: isTTY });
+    // No history: the Up arrow at a later question would otherwise show a hidden answer (the
+    // secret key) in plain text.
+    const created = readline.createInterface({
+      input,
+      output: sink,
+      terminal: isTTY,
+      historySize: 0,
+    });
     created.on("line", (line) => {
       if (waiter === null) {
         lines.push(line);

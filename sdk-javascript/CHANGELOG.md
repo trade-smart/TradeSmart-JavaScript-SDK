@@ -4,6 +4,71 @@ All notable changes to the `tradesmart` JavaScript and TypeScript SDK are docume
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.1.2] — 2026-11-29
+
+### Fixed
+
+- A write (`placeOrder`, `modifyOrder`, `cancelOrder`, `exitOrder`, the GTT and OCO writes) aborted by
+  your `AbortSignal` after the request was handed over now rejects with `OrderStatusUnknownError`
+  (the order may have been executed), with the signal's reason in the new `abortReason` attribute and
+  the message `aborted after the request was sent; check orders() before retrying` (GTT and OCO:
+  `pending_gtts()`). It logs `unknown` with a WARNING and is never resent. `request()` rejects the same
+  way for every state-changing call (a known write endpoint, or any endpoint with
+  `stateChanging: true`), but writes the `unknown` WARNING line only for the order endpoints, as for
+  every outcome line. `placeSlicedOrder` rejects the same way when a slice was handed over: its
+  `OrderStatusUnknownError` carries `slicedResult` as well as `abortReason`. An abort before the
+  hand-over, including during the rate-limit or connection-pool wait, and an abort of a read still
+  reject with the signal's own reason, unchanged.
+- `generateSession` aborted after the request was sent now rejects with `AuthenticationError`
+  (`GenAcsTok outcome unknown: the authorisation code is single-use; restart the login`), as a read
+  timeout on it does, instead of the signal's own reason as in 2.1.1 (for example a `TimeoutError` or
+  `AbortError`).
+- `instruments()` and `downloadInstruments()` no longer block the event loop while unpacking: the
+  script-master zip is unpacked asynchronously (large members in a worker thread), and
+  `instruments()` parses the file in slices of 10,000 rows (`downloadInstruments()` only unpacks and
+  saves it). Where a worker thread cannot run (for example under Node's permission model without
+  `--allow-worker`), the member is unpacked inline, as in 2.1.1. The rows are the same as in 2.1.1.
+- Login command: the Secret Key and the other answers are no longer kept in a line history; the auth
+  code is handed over even when the browser drops the connection right after the redirect; when
+  another program already listens on the callback port, the command says so and does not open the
+  browser itself.
+- `logout` now removes only files it recognises (a TradeSmart token file, or a saved-keys file: a
+  JSON object with a numeric `version` and a `clients` object, as the SDK writes it). Any other file
+  at those paths, for example another program's `credentials.json`, even one with a `version` key,
+  is left as it is; `logout` says so and exits `1`.
+
+### Security
+
+- Response limits: every REST response (headers and body) must arrive within 6 × `readTimeout`
+  (60 s at the default; script-master download 5 minutes), and a REST body may be at most 32 MiB.
+  Past the deadline a read fails with `RequestTimeoutError` (retried like any read timeout); past the
+  size cap with `NetworkError`, never retried (a repeat would be as large). On a write either is an
+  `OrderStatusUnknownError`, never resent. The script-master download is capped at 256 MiB and its
+  unpacked file at 512 MiB (`ResponseParseError`). A WebSocket message larger than 1 MiB closes the
+  connection (code 1009), which reconnects as for any lost connection.
+- Secret keys (`secretKey`, `secret_key`, `SECRET-KEY` and the like) are redacted in logs and errors
+  in any letter case and with or without `_` or `-`.
+- Control characters (CR, LF, escape sequences) and bidi controls in log messages, their text values
+  and the server's text inside error messages are replaced by spaces, so a server cannot forge a log
+  line; a long server message is cut without splitting a character. The `emsg` attribute of an error
+  keeps the server's text redacted, as in 2.1.1, but not cleaned; only the message is cleaned.
+- Login command: the local callback accepts only the browser's own page load. A request with a
+  foreign `Host`, or that the browser marks as part of another page (`Sec-Fetch-Mode` other than
+  `navigate`, `Sec-Fetch-Dest` other than `document`), gets HTTP 400 and does not use up the login;
+  the command prints one line per kind of refused request. A browser that sends no `Sec-Fetch-*`
+  headers is still accepted.
+
+### Changed
+
+- An injected `httpDispatcher` must return undici's streaming response body (the SDK reads it chunk
+  by chunk to enforce the size cap). A hand-written dispatcher whose body offers only `arrayBuffer()`
+  now fails: a read with `NetworkError`, a write with `OrderStatusUnknownError`.
+- The package no longer ships source maps, and `sideEffects` lists only `dist/testing/**` (it was
+  `false`). Publishing runs a clean build and the package checks first.
+- The public repository has a root `docs/` folder (API access guide), and the exported repository
+  passes its own lint, typecheck and tests; CI checks out without stored credentials and installs
+  with `npm ci --ignore-scripts`, and Dependabot waits 7 days before proposing an update.
+
 ## [2.1.1] — 2026-11-28
 
 ### Fixed

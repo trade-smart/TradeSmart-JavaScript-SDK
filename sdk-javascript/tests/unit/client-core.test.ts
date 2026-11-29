@@ -22,6 +22,8 @@ import { FakeClock } from "../helpers/fake-clock.js";
 import {
   BASE_URL,
   expiredToken,
+  invoke,
+  ORIGIN,
   recordingLogger,
   scriptedClient,
   TOKEN,
@@ -162,7 +164,7 @@ describe("authentication before every call (§6.3)", () => {
     const s = scripted([{ body: '{"stat":"Ok"}' }]);
     await s.client.request("Limits", {}, { stateChanging: false });
     expect(s.headers[0]?.["authorization"]).toBe(`Bearer ${TOKEN}`);
-    expect(s.headers[0]?.["user-agent"]).toBe("tradesmart-javascript/2.1.1");
+    expect(s.headers[0]?.["user-agent"]).toBe("tradesmart-javascript/2.1.2");
   });
 });
 
@@ -459,6 +461,20 @@ describe("abort (design §7.8)", () => {
     expect(ordersLines(s.lines)).toEqual([]);
   });
 
+  it.each(["place_order", "place_oco"])(
+    "%s with a signal aborted before the call rejects with the reason, sends nothing, logs nothing",
+    async (call) => {
+      const s = scripted([{ body: ACK }]);
+      const controller = new AbortController();
+      const reason = new Error("stop");
+      controller.abort(reason);
+      expect(await caught(invoke(s, call, { signal: controller.signal }))).toBe(reason);
+      expect(s.sends).toBe(0);
+      expect(s.hits).toBe(0);
+      expect(ordersLines(s.lines)).toEqual([]);
+    },
+  );
+
   it("an abort during the rate-limit wait sends nothing and logs nothing", async () => {
     const s = scripted([{ body: ACK }]);
     // A manual clock: the 11th order at one instant waits (1 s, within the 1 s cap) until aborted.
@@ -482,24 +498,159 @@ describe("abort (design §7.8)", () => {
     expect(ordersLines(s.lines)).toEqual([]);
   });
 
-  it("an abort after the send on a write logs unknown and the outcome WARNING", async () => {
+  // PlaceOCOOrder has no client-side rate group (names.ts), so it has no rate-limit wait.
+  it("placeOrder aborted during the rate-limit wait rejects with the reason, sends nothing", async () => {
+    const s = scripted([{ body: ACK }]);
+    const manual = new FakeClock(false);
+    s.ctx.clock = manual;
+    s.ctx.limiter = new RateLimiter(s.client.config, manual);
+    for (let i = 0; i < 10; i += 1) await invoke(s, "place_order");
+    s.lines.length = 0;
+    const before = s.hits;
+    const controller = new AbortController();
+    const reason = new Error("stop waiting");
+    const pending = caught(invoke(s, "place_order", { signal: controller.signal }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(manual.pending).toBe(1);
+    controller.abort(reason);
+    expect(await pending).toBe(reason);
+    expect(s.hits - before).toBe(0);
+    expect(ordersLines(s.lines)).toEqual([]);
+  });
+
+  it.each(["place_order", "place_oco"])(
+    "%s aborted during the pool wait rejects with the reason, sends nothing, logs nothing",
+    async (call) => {
+      const s = scripted([{ body: ACK }], {
+        config: { maxConnections: 1, maxKeepaliveConnections: 1 },
+      });
+      const hold = s.holdPermit();
+      const controller = new AbortController();
+      const reason = new Error("stop waiting");
+      const pending = caught(invoke(s, call, { signal: controller.signal }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      controller.abort(reason);
+      expect(await pending).toBe(reason);
+      hold.release();
+      await hold.done;
+      expect(s.hits).toBe(0);
+      expect(ordersLines(s.lines)).toEqual([]);
+    },
+  );
+
+  it("placeOrder aborted after the send is OrderStatusUnknownError keeping the abort reason", async () => {
+    const s = scripted([{ failure: "keyboard_interrupt" }]);
+    const err = await caught(invoke(s, "place_order", { signal: s.interrupt.signal }));
+    expect(err).toBeInstanceOf(OrderStatusUnknownError);
+    const unknown = err as OrderStatusUnknownError;
+    expect(unknown.abortReason).toBe(s.interrupt.signal.reason);
+    expect(unknown.message).toBe(
+      "PlaceOrder: order status unknown: aborted after the request was sent; " +
+        "check orders() before retrying",
+    );
+    expect(unknown.httpStatus).toBeNull();
+    expect(s.sends).toBe(1);
+    expect(s.hits).toBe(1);
+    expect(ordersLines(s.lines)).toEqual([
+      "info PlaceOrder unknown order_id=-",
+      "warn PlaceOrder: outcome unknown - check orders()",
+    ]);
+  });
+
+  it("an AbortSignal.timeout firing while the dispatcher holds the response is the TimeoutError", async () => {
+    const h = held();
+    const err = await caught(
+      h.client.placeOrder(
+        {
+          exchange: "NSE",
+          tradingsymbol: "ACC-EQ",
+          quantity: 1,
+          transactionType: "BUY",
+          product: "CNC",
+          orderType: "LIMIT",
+          price: "2000.05",
+        },
+        { signal: AbortSignal.timeout(200) },
+      ),
+    );
+    expect(err).toBeInstanceOf(OrderStatusUnknownError);
+    const reason = (err as OrderStatusUnknownError).abortReason;
+    expect(reason).toBeInstanceOf(DOMException);
+    expect((reason as DOMException).name).toBe("TimeoutError");
+    expect(h.hits).toBe(1);
+    expect(ordersLines(h.lines)).toEqual([
+      "info PlaceOrder unknown order_id=-",
+      "warn PlaceOrder: outcome unknown - check orders()",
+    ]);
+  });
+
+  it.each([
+    ["place_gtt", "PlaceGTTOrder"],
+    ["place_oco", "PlaceOCOOrder"],
+  ])("%s aborted after the send names pending_gtts()", async (call, endpoint) => {
+    const s = scripted([{ failure: "keyboard_interrupt" }]);
+    const err = await caught(invoke(s, call, { signal: s.interrupt.signal }));
+    expect(err).toBeInstanceOf(OrderStatusUnknownError);
+    expect((err as OrderStatusUnknownError).abortReason).toBe(s.interrupt.signal.reason);
+    expect((err as Error).message).toBe(
+      `${endpoint}: order status unknown: aborted after the request was sent; ` +
+        "check pending_gtts() before retrying",
+    );
+    expect(s.sends).toBe(1);
+    expect(ordersLines(s.lines)).toEqual([
+      `info ${endpoint} unknown al_id=-`,
+      `warn ${endpoint}: outcome unknown - check pending_gtts()`,
+    ]);
+  });
+
+  it("request() to a never-retried name aborted after the send is unknown (forced state-changing)", async () => {
     const s = scripted([{ failure: "keyboard_interrupt" }]);
     const err = await caught(
       s.client.request(
         "PlaceGTTOrder",
         { exch: "NSE" },
-        {
-          stateChanging: false,
-          signal: s.interrupt.signal,
-        },
+        { stateChanging: false, signal: s.interrupt.signal },
       ),
     );
-    expect(err).toBe(s.interrupt.signal.reason);
+    expect(err).toBeInstanceOf(OrderStatusUnknownError);
+    expect((err as OrderStatusUnknownError).abortReason).toBe(s.interrupt.signal.reason);
     expect(s.sends).toBe(1);
     expect(ordersLines(s.lines)).toEqual([
       "info PlaceGTTOrder unknown al_id=-",
       "warn PlaceGTTOrder: outcome unknown - check pending_gtts()",
     ]);
+  });
+
+  it("a state-changing request() to another endpoint aborted after the send is unknown, no line", async () => {
+    const s = scripted([{ failure: "keyboard_interrupt" }]);
+    const err = await caught(
+      s.client.request("Custom", {}, { stateChanging: true, signal: s.interrupt.signal }),
+    );
+    expect(err).toBeInstanceOf(OrderStatusUnknownError);
+    expect((err as OrderStatusUnknownError).abortReason).toBe(s.interrupt.signal.reason);
+    expect(s.sends).toBe(1);
+    expect(ordersLines(s.lines)).toEqual([]);
+  });
+
+  it("a non-SDK error after the send of an order rejects unchanged and logs unknown", async () => {
+    const s = scripted([{ body: ACK }]);
+    const thrown = new Error("not an SDK error");
+    s.ctx.transport.send = (_req, opts) => {
+      opts.onSent?.();
+      return Promise.reject(thrown);
+    };
+    expect(await caught(invoke(s, "place_order"))).toBe(thrown);
+    expect(ordersLines(s.lines)).toEqual([
+      "info PlaceOrder unknown order_id=-",
+      "warn PlaceOrder: outcome unknown - check orders()",
+    ]);
+  });
+
+  it("an OrderStatusUnknownError that is not an abort has abortReason undefined", async () => {
+    const s = scripted([{ failure: "read_timeout" }]);
+    const err = await caught(invoke(s, "place_order"));
+    expect(err).toBeInstanceOf(OrderStatusUnknownError);
+    expect((err as OrderStatusUnknownError).abortReason).toBeUndefined();
   });
 
   it("an abort after the send on a read rejects with the reason and is not retried", async () => {
@@ -509,8 +660,75 @@ describe("abort (design §7.8)", () => {
     );
     expect(err).toBe(s.interrupt.signal.reason);
     expect(s.sends).toBe(1);
+    const book = scripted([{ failure: "keyboard_interrupt" }]);
+    expect(await caught(book.client.orders({ signal: book.interrupt.signal }))).toBe(
+      book.interrupt.signal.reason,
+    );
+    expect(book.sends).toBe(1);
+    expect(ordersLines(book.lines)).toEqual([]);
+  });
+
+  it("generateSession aborted after the send is the error a read timeout gives on it", async () => {
+    const h = held({ appKey: "synthetic-app-key", secretKey: "synthetic-secret" });
+    const err = await caught(
+      h.client.generateSession("synthetic-code", { signal: AbortSignal.timeout(200) }),
+    );
+    expect(err).toBeInstanceOf(AuthenticationError);
+    expect((err as Error).message).toBe(
+      "GenAcsTok outcome unknown: the authorisation code is single-use; restart the login",
+    );
+    expect(h.hits).toBe(1);
+    expect(ordersLines(h.lines)).toEqual([]);
+    const t = scripted([{ failure: "read_timeout" }], { token: "none" });
+    const timedOut = new TradeSmart("TEST123", {
+      appKey: "synthetic-app-key",
+      secretKey: "synthetic-secret",
+      config: t.client.config,
+      httpDispatcher: t.agent,
+    });
+    const expected = await caught(timedOut.generateSession("synthetic-code"));
+    expect((err as Error).constructor).toBe((expected as Error).constructor);
+    expect((err as Error).message).toBe((expected as Error).message);
   });
 });
+
+/**
+ * A client whose dispatcher holds every response for 2 s: a short `AbortSignal.timeout` fires after
+ * the request was handed over.
+ */
+function held(keys: { appKey?: string; secretKey?: string } = {}): {
+  client: TradeSmart;
+  lines: LogLine[];
+  hits: number;
+} {
+  const lines: LogLine[] = [];
+  const agent = new MockAgent();
+  agent.disableNetConnect();
+  const state = { hits: 0 };
+  agent
+    .get(ORIGIN)
+    .intercept({ path: () => true, method: "POST" })
+    .reply(() => {
+      state.hits += 1;
+      return { statusCode: 200, data: ACK };
+    })
+    .delay(2000)
+    .persist();
+  open.push({ agent } as Scripted);
+  const client = new TradeSmart("TEST123", {
+    accessToken: TOKEN,
+    ...keys,
+    config: ClientConfig.create({ baseUrl: BASE_URL, logger: recordingLogger(lines) }),
+    httpDispatcher: agent,
+  });
+  return {
+    client,
+    lines,
+    get hits() {
+      return state.hits;
+    },
+  };
+}
 
 describe("generateSession (§6.1, §6.3)", () => {
   const keys = { appKey: "synthetic-app-key", secretKey: "synthetic-secret" };

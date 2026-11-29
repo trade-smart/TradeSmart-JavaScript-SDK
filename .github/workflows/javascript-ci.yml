@@ -38,12 +38,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
           cache: npm
           cache-dependency-path: sdk-javascript/package-lock.json
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build # the examples import the package by name, which resolves to dist/
       - run: npm run lint
       - run: npm run typecheck
@@ -62,12 +64,14 @@ jobs:
             node-version: "24"
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
           cache-dependency-path: sdk-javascript/package-lock.json
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build # the examples import the package by name, which resolves to dist/
       - run: npm run test:cov
 
@@ -75,12 +79,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
           cache: npm
           cache-dependency-path: sdk-javascript/package-lock.json
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build
       - run: npm run pack:check
       - run: npm pack

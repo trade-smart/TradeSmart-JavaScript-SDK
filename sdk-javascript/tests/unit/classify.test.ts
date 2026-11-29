@@ -207,3 +207,48 @@ describe("classifyResponse extras", () => {
     expect(JSON.stringify(error2)).not.toContain("tok999");
   });
 });
+
+describe("server text in error messages", () => {
+  it("control and bidi characters in an emsg never reach the message", () => {
+    const emsg = "bad\r\nFAKE LOG\u001b[31m\u202Eend";
+    const error = failAs(APIError, { bodyText: JSON.stringify({ stat: "Not_Ok", emsg }) });
+    expect(error.message).toBe("Limits failed: bad  FAKE LOG [31m end");
+  });
+
+  it("an OCO write's emsg with a newline is cleaned too", () => {
+    const error = failAs(OrderRejectedError, {
+      endpoint: "PlaceOCOOrder",
+      stateChanging: true,
+      bodyText: JSON.stringify({ stat: "Not_Ok", emsg: "rejected\nFAKE LOG" }),
+    });
+    expect(error.message).toBe("PlaceOCOOrder failed: rejected FAKE LOG");
+  });
+
+  it("an emsg of up to 2000 characters keeps its length in the message; a longer one is cut", () => {
+    const emsg = "x".repeat(1500);
+    expect(fail({ bodyText: JSON.stringify({ stat: "Not_Ok", emsg }) }).message).toBe(
+      `Limits failed: ${emsg}`,
+    );
+    const exact = "w".repeat(2000);
+    expect(fail({ bodyText: JSON.stringify({ stat: "Not_Ok", emsg: exact }) }).message).toBe(
+      `Limits failed: ${exact}`,
+    );
+    const longer = fail({ bodyText: JSON.stringify({ stat: "Not_Ok", emsg: "y".repeat(2500) }) });
+    expect(longer.message).toBe(`Limits failed: ${"y".repeat(2000)}…`);
+  });
+
+  it("the cut of a long emsg never splits a surrogate pair", () => {
+    // U+1F600 at index 1999: its high half is the 2000th code unit, so the pair is dropped.
+    const emsg = `${"z".repeat(1999)}\u{1F600}${"z".repeat(100)}`;
+    const error = fail({ bodyText: JSON.stringify({ stat: "Not_Ok", emsg }) });
+    expect(error.message).toBe(`Limits failed: ${"z".repeat(1999)}…`);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(error.message)).toBe(false);
+  });
+
+  it("a secret straddling the emsg cut stays masked", () => {
+    const emsg = `${"q".repeat(1990)} password=hunter2secret and more`;
+    const error = fail({ bodyText: JSON.stringify({ stat: "Not_Ok", emsg }) });
+    expect(error.message).not.toContain("hunter");
+    expect(error.message.endsWith("…")).toBe(true);
+  });
+});

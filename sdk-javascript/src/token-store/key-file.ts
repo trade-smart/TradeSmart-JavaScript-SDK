@@ -14,7 +14,14 @@ import { rm, unlink } from "node:fs/promises";
 import nodePath from "node:path";
 import { inspect } from "node:util";
 import { ConfigurationError } from "../errors.js";
-import { readPrivateText, writePrivateFile, type WriteHooks } from "./private-file.js";
+import {
+  objectKeys,
+  readPrivateText,
+  recognise,
+  writePrivateFile,
+  type FileKind,
+  type WriteHooks,
+} from "./private-file.js";
 
 export const KEY_FILE_NAME = "credentials.json";
 const VERSION = 1;
@@ -262,8 +269,33 @@ export async function forgetKeys(path: string, clientId: string): Promise<boolea
   return true;
 }
 
-/** Remove the whole file, whatever it holds; `false` when there was none. */
+/**
+ * Whether `path` is missing, recognisably a saved-keys file (`ours`: a JSON object with a numeric
+ * `version` and a `clients` object, as this SDK always writes, usable or not) or `foreign`
+ * (another program's `credentials.json` that merely has a `version` key, not JSON, ...).
+ * Operating-system errors other than a missing file are rethrown.
+ */
+export function keyFileKind(path: string): FileKind {
+  return recognise(path, (data) => {
+    if (objectKeys(data) === null) return false;
+    const record = data as Record<string, unknown>;
+    return typeof record["version"] === "number" && objectKeys(record["clients"]) !== null;
+  });
+}
+
+/** The message for a file at the keys path that is not a saved-keys file. */
+export function notAKeyFile(path: string): string {
+  return `${path} is not a TradeSmart saved-keys file (another program may use this name)`;
+}
+
+/**
+ * Remove the whole file, usable or not; `false` when there was none. A file that is not a
+ * saved-keys file (`keyFileKind` foreign) is never removed: `KeyFileError`.
+ */
 export async function deleteKeyFile(path: string): Promise<boolean> {
+  const kind = keyFileKind(path);
+  if (kind === "missing") return false;
+  if (kind === "foreign") throw new KeyFileError(notAKeyFile(path));
   try {
     await unlink(path);
   } catch (error) {

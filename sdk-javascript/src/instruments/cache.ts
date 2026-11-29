@@ -7,7 +7,7 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { exchangeCode, type InstrumentsContext, withScriptMasterFile } from "./download.js";
-import { parseScriptMaster, type ScriptMasterRow } from "./parse.js";
+import { parseScriptMasterAsync, type ScriptMasterRow } from "./parse.js";
 
 /** All rows of one exchange's script master, in file order (shared: do not modify). */
 export type ParsedRows = readonly ScriptMasterRow[];
@@ -74,8 +74,8 @@ class RowCache {
     this.entries.delete(code); // never hold two copies of one exchange
     const record: Pending = {
       key,
-      promise: readFile(file).then((bytes) =>
-        buildIndex(Object.freeze(parseScriptMaster(bytes, path.basename(file)))),
+      promise: readFile(file).then(async (bytes) =>
+        buildIndex(Object.freeze(await parseScriptMasterAsync(bytes, path.basename(file)))),
       ),
     };
     this.pending.set(code, record);

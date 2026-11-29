@@ -32,6 +32,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
@@ -47,7 +48,7 @@ jobs:
             echo "::error::$version is a prerelease: this workflow publishes releases only (it would become \"latest\")"
             exit 1
           esac
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build # the examples import the package by name, which resolves to dist/
       - run: npm run lint
       - run: npm run typecheck

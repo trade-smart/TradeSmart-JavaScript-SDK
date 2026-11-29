@@ -1,11 +1,12 @@
 // Script-master download (sdk-behaviour.md §8.1, §8.2, §3.1, §13; design §7.7; Python:
 // instruments.py). A GET to the script-master origin through the client's own transport (so an
 // injected dispatcher works), never following a redirect, never retried, no `Authorization`.
-// The zip is unpacked with `fflate`; the text file is saved atomically into the instruments folder.
+// The zip is unpacked asynchronously with `fflate` (inline where a worker thread cannot run); the
+// text file is saved atomically into the instruments folder.
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { unzipSync } from "fflate";
+import { unzip, unzipSync } from "fflate";
 import type { ClientConfig } from "../config.js";
 import { Exchange } from "../enums.js";
 import {
@@ -24,6 +25,12 @@ import { redactText } from "../lib/redact.js";
 import { TransportFailure, mapFailure } from "../transport/failures.js";
 import { CLOSED_MESSAGE, type HttpTransport, type TransportResponse } from "../transport/http.js";
 import {
+  MAX_SCRIPT_MASTER_BYTES,
+  MAX_UNPACKED_BYTES,
+  RESPONSE_TOO_LARGE,
+  SCRIPT_MASTER_DEADLINE_MS,
+} from "../transport/limits.js";
+import {
   fileMtimeMs,
   markChecked,
   requestHeaders,
@@ -31,7 +38,7 @@ import {
   writeFileAtomic,
 } from "./freshness.js";
 import {
-  parseScriptMaster,
+  parseScriptMasterAsync,
   SCRIPT_MASTER_ENDPOINT,
   scriptMasterParseError,
   vanishedError,
@@ -166,16 +173,18 @@ function statusError(response: TransportResponse): APIError {
 }
 
 /** The bytes of the `.txt` member of the zip (member paths are never used for writing). */
-function extractTextMember(content: Uint8Array, code: string): Uint8Array {
+async function extractTextMember(content: Uint8Array, code: string): Promise<Uint8Array> {
   const notZip = (): ResponseParseError =>
     scriptMasterParseError("script master response is not a valid zip file");
-  const candidates: { name: string; base: string }[] = [];
+  const candidates: { name: string; base: string; size: number }[] = [];
   try {
     unzipSync(content, {
       filter: (file) => {
         if (!file.name.endsWith("/")) {
           const base = file.name.split(/[\\/]/).pop() ?? "";
-          if (base.toLowerCase().endsWith(".txt")) candidates.push({ name: file.name, base });
+          if (base.toLowerCase().endsWith(".txt")) {
+            candidates.push({ name: file.name, base, size: file.originalSize });
+          }
         }
         return false; // only list the members here
       },
@@ -185,13 +194,60 @@ function extractTextMember(content: Uint8Array, code: string): Uint8Array {
   }
   const chosen = candidates.find((c) => c.base.toUpperCase().startsWith(code)) ?? candidates[0];
   if (chosen === undefined) throw scriptMasterParseError("script master zip contains no .txt file");
-  try {
-    const data = unzipSync(content, { filter: (file) => file.name === chosen.name })[chosen.name];
-    if (data === undefined) throw notZip();
-    return data;
-  } catch {
-    throw notZip();
+  // fflate sizes the output buffer from the declared size (and never writes past it): a member
+  // declaring more than MAX_UNPACKED_BYTES is refused before anything is allocated (zip bomb).
+  if (chosen.size > MAX_UNPACKED_BYTES) {
+    throw scriptMasterParseError(
+      `script master zip member is too large to unpack (over ${String(MAX_UNPACKED_BYTES)} bytes)`,
+    );
   }
+  const filter = (file: { name: string }): boolean => file.name === chosen.name;
+  let out: Record<string, Uint8Array>;
+  try {
+    // Inflated off the event loop: fflate's callback `unzip` inflates a large member in a worker
+    // thread. The listing above only read the zip directory (its filter selected nothing).
+    out = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
+      unzip(content, { filter }, (err, files) => {
+        if (err === null) resolve(files);
+        else reject(err);
+      });
+    });
+  } catch (caught) {
+    if (isZipFormatError(caught)) throw unpackFailure(caught);
+    // The worker thread could not start or run (for example under the Node.js permission model
+    // without `--allow-worker`): unpack inline, as 2.1.1 did. The declared size was checked above.
+    try {
+      out = unzipSync(content, { filter });
+    } catch (inline) {
+      throw unpackFailure(inline);
+    }
+  }
+  const data = out[chosen.name];
+  if (data === undefined) throw notZip();
+  return data;
+}
+
+/** fflate's own zip-format errors carry a numeric `code`: the zip is broken. */
+function isZipFormatError(caught: unknown): boolean {
+  return typeof (caught as { code?: unknown } | null)?.code === "number";
+}
+
+/**
+ * A failed unzip: a zip-format error means the zip is broken. Anything else (memory ran out, for
+ * example) is named by its error code or type, never its message.
+ */
+function unpackFailure(caught: unknown): ResponseParseError {
+  const code = (caught as { code?: unknown } | null)?.code;
+  if (isZipFormatError(caught)) {
+    return scriptMasterParseError("script master response is not a valid zip file");
+  }
+  const reason =
+    typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code)
+      ? code
+      : caught instanceof Error
+        ? caught.name
+        : typeof caught;
+  return scriptMasterParseError(`script master zip could not be unpacked (${reason})`);
 }
 
 /** The `Last-Modified` instant, or `null` when absent or unparseable. */
@@ -226,11 +282,21 @@ async function fetchOnce(
   try {
     response = await ctx.transport.send(
       { url, method: "GET", headers: extra, body: null },
-      { stateChanging: false, signal },
+      {
+        stateChanging: false,
+        signal,
+        maxBytes: MAX_SCRIPT_MASTER_BYTES,
+        deadlineMs: SCRIPT_MASTER_DEADLINE_MS,
+      },
     );
   } catch (caught) {
     if (signal?.aborted === true && caught === signal.reason) throw caught;
     if (!(caught instanceof TransportFailure)) throw caught;
+    if (caught.kind === "remote_protocol_error" && caught.typeName === RESPONSE_TOO_LARGE) {
+      throw scriptMasterParseError(
+        `script master download is too large (over ${String(MAX_SCRIPT_MASTER_BYTES)} bytes)`,
+      );
+    }
     const error = mapFailure(caught.kind, false, SCRIPT_MASTER_ENDPOINT, caught);
     if (
       (error instanceof NetworkError || error instanceof RequestTimeoutError) &&
@@ -264,7 +330,7 @@ async function fetchOnce(
       body: "",
     });
   }
-  await writeFileAtomic(target, extractTextMember(response.bodyBytes, code));
+  await writeFileAtomic(target, await extractTextMember(response.bodyBytes, code));
   // Freshness compares the file time with the last daily refresh, so the file takes the server's
   // `Last-Modified` (never later than now: a future-dated header cannot make a stale file look
   // fresh); a failure to set it keeps the write time.
@@ -348,6 +414,6 @@ export function loadInstruments(
   signal?: AbortSignal,
 ): Promise<ScriptMasterRow[]> {
   return withScriptMasterFile(ctx, exchange, signal, async (file) =>
-    parseScriptMaster(await readFile(file), path.basename(file)),
+    parseScriptMasterAsync(await readFile(file), path.basename(file)),
   );
 }

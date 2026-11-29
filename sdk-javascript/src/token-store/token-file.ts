@@ -9,7 +9,13 @@ import { unlink } from "node:fs/promises";
 import nodePath from "node:path";
 import { AccessToken, nextIstSixAm } from "../auth.js";
 import { ConfigurationError } from "../errors.js";
-import { readPrivateText, writePrivateFile, type WriteHooks } from "./private-file.js";
+import {
+  objectKeys,
+  readPrivateText,
+  recognise,
+  writePrivateFile,
+  type WriteHooks,
+} from "./private-file.js";
 
 /** How far `issued_at` may lie ahead of this computer's clock (small clock differences). */
 const ISSUE_SKEW_MS = 5 * 60_000;
@@ -205,8 +211,25 @@ export function readTokenFile(path: string, now: Date = new Date()): StoredLogin
   return { clientId: field(record, "client_id", path), accessToken };
 }
 
-/** Remove the token file; `false` when there was none. Other failures are rethrown. */
+/** The keys every token file holds (6.5); a file without them is not one. */
+const TOKEN_KEYS = ["client_id", "access_token", "expires_at"] as const;
+
+/**
+ * Remove the token file, valid, expired or damaged; `false` when there was none. A file that is
+ * not recognisably a token file (a JSON object with `client_id`, `access_token` and
+ * `expires_at`) is never removed: `TokenFileError`. Other failures are rethrown.
+ */
 export async function deleteTokenFile(path: string): Promise<boolean> {
+  const kind = recognise(path, (data) => {
+    const keys = objectKeys(data);
+    return keys !== null && TOKEN_KEYS.every((key) => keys.has(key));
+  });
+  if (kind === "missing") return false;
+  if (kind === "foreign") {
+    throw new TokenFileError(
+      `${path} is not a TradeSmart token file (another program may use this name)`,
+    );
+  }
   try {
     await unlink(path);
   } catch (error) {

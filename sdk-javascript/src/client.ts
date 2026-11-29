@@ -671,8 +671,9 @@ export class TradeSmart {
    * `RateLimitError` (the current minute has no room for all the slices). Sending stops at the
    * first failure: a definite one is returned as `{ complete: false, error }`; an ambiguous one
    * rejects with `OrderStatusUnknownError` carrying `slicedResult` (check `orders()` before
-   * sending anything again). An abort or any other interruption stops further slices, rejects
-   * with the original value and attaches `slicedResult` where the value accepts properties.
+   * sending anything again); so does an abort after a slice was handed over (`abortReason`). An
+   * abort before a slice was handed over, or any other interruption, stops further slices,
+   * rejects with the original value and attaches `slicedResult` where the value accepts properties.
    */
   async placeSlicedOrder(
     params: PlaceSlicedOrderParams,

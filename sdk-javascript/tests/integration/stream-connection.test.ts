@@ -159,7 +159,7 @@ describe("connect (§9.1)", () => {
       accesstoken: TOKEN,
     });
     expect(server.last.headers["user-agent"]).toBe(headerUserAgent(config));
-    expect(server.last.headers["user-agent"]).toBe("tradesmart-javascript/2.1.1");
+    expect(server.last.headers["user-agent"]).toBe("tradesmart-javascript/2.1.2");
     expect(conn.reconnectCount).toBe(0);
   });
 
@@ -167,7 +167,7 @@ describe("connect (§9.1)", () => {
     const server = await startServer();
     const { conn } = make(server, { config: { userAgent: "my-app/1.0" } });
     await conn.connect();
-    expect(server.last.headers["user-agent"]).toBe("my-app/1.0 tradesmart-javascript/2.1.1");
+    expect(server.last.headers["user-agent"]).toBe("my-app/1.0 tradesmart-javascript/2.1.2");
   });
 
   it("accepts the live server's OK", async () => {
@@ -291,6 +291,51 @@ describe("connect (§9.1)", () => {
     expect(await pending).toBeUndefined();
     expect(conn.state).toBe("CLOSED");
     expect(r.closedWith).toEqual([null]);
+  });
+});
+
+describe("payload limit (WS_MAX_PAYLOAD, 1 MiB)", () => {
+  const frameOf = (bytes: number): string => {
+    const head = '{"t":"tf","e":"NSE","tk":"22","pad":"';
+    return `${head}${"x".repeat(bytes - head.length - 2)}"}`;
+  };
+
+  it("a 2 MiB frame closes the socket with 1009, is never delivered, and is treated as a lost connection", async () => {
+    const server = await startServer();
+    const { conn, r } = make(server);
+    await conn.connect();
+    const first = server.last;
+    const closeCode = new Promise<number>((resolve) => {
+      first.socket.on("close", (code: number) => {
+        resolve(code);
+      });
+    });
+    first.send(frameOf(2 * 1024 * 1024));
+    expect(await closeCode).toBe(1009);
+    await vi.waitFor(() => {
+      expect(server.connections).toHaveLength(2);
+      expect(r.states.at(-1)).toBe("CONNECTED");
+    });
+    expect(r.states).toEqual([
+      "CONNECTING",
+      "AUTHENTICATING",
+      "CONNECTED",
+      "RECONNECTING",
+      "CONNECTED",
+    ]);
+    expect(r.messages).toEqual([]);
+  });
+
+  it("a 512 KiB frame is delivered", async () => {
+    const server = await startServer();
+    const { conn, r } = make(server);
+    await conn.connect();
+    server.last.send(frameOf(512 * 1024));
+    await vi.waitFor(() => {
+      expect(r.messages).toHaveLength(1);
+    });
+    expect(r.messages[0]?.kind).toBe("TouchlineFeed");
+    expect(conn.state).toBe("CONNECTED");
   });
 });
 
@@ -571,7 +616,7 @@ describe("reconnect (§9.5, §9.6)", () => {
       { t: "o", actid: CLIENT_ID },
       { t: "p", uid: CLIENT_ID },
     ]);
-    expect(server.last.headers["user-agent"]).toBe("tradesmart-javascript/2.1.1");
+    expect(server.last.headers["user-agent"]).toBe("tradesmart-javascript/2.1.2");
   });
 
   it("an abrupt disconnect also reconnects", async () => {
@@ -652,6 +697,23 @@ describe("reconnect (§9.5, §9.6)", () => {
     expect(conn.state).toBe("CLOSED");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(server.handshakes).toBe(2);
+  });
+
+  it("an ack status with CR/LF reaches neither the error message nor the Stream stopped line", async () => {
+    const server = await startServer();
+    const { logger, lines } = captureLogger();
+    const { conn, r } = make(server, { config: { logger } });
+    await conn.connect();
+    server.ack = "bad\r\nFAKE LOG\u202E Bearer abc123secret";
+    server.last.close();
+    const error = await r.closed;
+    expect(error).toBeInstanceOf(AuthenticationError);
+    expect(error?.message).toBe("WebSocket authentication rejected (s=bad  FAKE LOG  Bearer ***)");
+    const stopped = lines.filter((l) => l.msg.startsWith("Stream stopped:"));
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]?.msg).not.toMatch(/[\r\n]/);
+    expect(stopped[0]?.msg).not.toContain(String.fromCharCode(0x202e));
+    expect(stopped[0]?.msg).toContain("FAKE LOG");
   });
 
   it("a token expired by the time of a reconnect ends the stream without opening a socket", async () => {

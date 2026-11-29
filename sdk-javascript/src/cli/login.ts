@@ -5,11 +5,14 @@ import nodePath from "node:path";
 import { TradeSmart } from "../client.js";
 import { TradeSmartError } from "../errors.js";
 import { signupUrl } from "../lib/links.js";
+import { cleanServerText } from "../lib/redact.js";
 import { IST_OFFSET_MS } from "../lib/time.js";
 import {
   KEY_FILE_NAME,
   KeyFileError,
+  keyFileKind,
   keyFilePath,
+  notAKeyFile,
   readSavedKeys,
   saveKeys,
 } from "../token-store/key-file.js";
@@ -99,6 +102,15 @@ export function forgetCommand(io: CliIo, path: string): string {
     command += ` --token-file ${commandArg(path, io.platform)[0]}`;
   }
   return `${command} --forget-keys`;
+}
+
+/** Whether the keys path holds another program's file (`false` when that cannot be told). */
+export function foreignKeyFile(keysPath: string): boolean {
+  try {
+    return keyFileKind(keysPath) === "foreign";
+  } catch {
+    return false;
+  }
 }
 
 /** Why the keys file is refused: a link to another environment's keys file, else `null`. */
@@ -198,6 +210,13 @@ async function resolveKeys(
       }
     } catch (error) {
       if (!(error instanceof KeyFileError)) throw error;
+      if (foreignKeyFile(keysPath)) {
+        // Another program's file: `logout --forget-keys` would refuse it, and should.
+        throw new UsageError(
+          `Cannot log in with saved keys: ${notAKeyFile(keysPath)}; move or rename it, ` +
+            `or set ${names.appKey} and ${names.secretKey}.`,
+        );
+      }
       throw new UsageError(
         `Cannot log in with saved keys: ${error.message}. Remove that file with ` +
           `\`${forget}\` (it removes every saved key there and the saved login), ` +
@@ -304,15 +323,29 @@ async function receiveCode(io: CliIo, url: string, command: LoginCommand): Promi
     );
   }
   let server: CallbackServer | null = null;
+  let busy = false;
   try {
-    server = await startCallbackServer(listenHost, port);
+    server = await startCallbackServer(listenHost, port, (line) => {
+      io.stderr(line);
+    });
   } catch (error) {
-    io.stderr(
-      `Cannot listen on ${listenHost}:${String(port)} (${errnoReason(error)}); paste the code instead.`,
-    );
+    busy = (error as NodeJS.ErrnoException | null)?.code === "EADDRINUSE";
+    if (busy) {
+      // The redirect would reach that program (with the code): no browser is opened for it.
+      io.stderr(
+        `Cannot use port ${String(port)}: another program is listening on ` +
+          `${listenHost}:${String(port)}, so the redirect after the login would reach it. The ` +
+          `browser is not opened. Stop that program and run \`${PROG} login\` again, or open ` +
+          "the URL below, log in and paste the code from the address bar.",
+      );
+    } else {
+      io.stderr(
+        `Cannot listen on ${listenHost}:${String(port)} (${errnoReason(error)}); paste the code instead.`,
+      );
+    }
   }
   try {
-    if (await interruptible(io.openBrowser(url), io.interrupt)) {
+    if (!busy && (await interruptible(io.openBrowser(url), io.interrupt))) {
       io.stdout("Your browser shows the TradeSmart login page; log in there.");
     } else if (server !== null) {
       io.stdout(
@@ -420,7 +453,8 @@ export async function login(io: CliIo, command: LoginCommand): Promise<ExitCode>
       token = await client.generateSession(code, io.interrupt ? { signal: io.interrupt } : {});
     } catch (error) {
       if (!(error instanceof TradeSmartError) || io.interrupt?.aborted === true) throw error;
-      io.stderr(`Login failed: ${error.message}`); // SDK messages never contain secrets
+      // SDK messages never contain secrets; the server's text in them is shown cleaned.
+      io.stderr(`Login failed: ${cleanServerText(error.message, Number.POSITIVE_INFINITY)}`);
       savedKeysHint(io, keys, clientId, keysPath, forget);
       return 1;
     }
@@ -431,7 +465,9 @@ export async function login(io: CliIo, command: LoginCommand): Promise<ExitCode>
   // callback, so only keep a token issued to the account the user asked for.
   for (const account of [token.userId, token.accountId]) {
     if (account !== null && account !== "" && account.toLowerCase() !== clientId.toLowerCase()) {
-      io.stderr(`This login belongs to account ${account}, not ${clientId} - nothing was saved.`);
+      io.stderr(
+        `This login belongs to account ${cleanServerText(account)}, not ${clientId} - nothing was saved.`,
+      );
       return 1;
     }
   }
@@ -450,7 +486,11 @@ export async function login(io: CliIo, command: LoginCommand): Promise<ExitCode>
     .toISOString()
     .slice(0, 16)
     .replace("T", " ");
-  io.stdout(`Logged in as ${token.uname ?? clientId} (${token.userId ?? clientId}).`);
+  // Server text (`uname`, `uid`) reaches the terminal without ESC or another control character.
+  io.stdout(
+    `Logged in as ${cleanServerText(token.uname ?? clientId)} ` +
+      `(${cleanServerText(token.userId ?? clientId)}).`,
+  );
   io.stdout(
     `The token is valid until ${expires} IST (TradeSmart tokens expire daily at 06:00 IST).`,
   );

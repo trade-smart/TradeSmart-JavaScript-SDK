@@ -2,7 +2,9 @@ import eslint from "@eslint/js";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["dist/", "coverage/", "node_modules/", ".live-results/"] },
+  {
+    ignores: ["dist/", "dist.tmp-*/", "coverage/", "node_modules/", ".live-results/"],
+  },
   eslint.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
   {

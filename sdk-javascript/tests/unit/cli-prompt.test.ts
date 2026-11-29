@@ -40,6 +40,20 @@ describe("prompter", () => {
     prompter.close();
   });
 
+  it("the Up arrow at a later question never recalls a hidden answer", async () => {
+    const { input, prompter, written } = setup(true);
+    const hidden = prompter.prompt("Secret key: ", { echo: false });
+    input.write("s3cret\n");
+    expect(await hidden).toBe("s3cret");
+    const shown = prompter.prompt("code or URL: ", { echo: true });
+    input.write("\u001b[A");
+    await new Promise((resolve) => setImmediate(resolve));
+    input.write("\n");
+    expect(await shown).not.toContain("s3cret");
+    expect(written()).not.toContain("s3cret");
+    prompter.close();
+  });
+
   it("echoes a visible answer on a terminal", async () => {
     const { input, prompter, written } = setup(true);
     const pending = prompter.prompt("Client id: ", { echo: true });

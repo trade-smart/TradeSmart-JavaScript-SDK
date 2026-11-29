@@ -15,6 +15,7 @@
 import { realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { Decimal } from "decimal.js";
 import type { Dispatcher } from "undici";
@@ -168,10 +169,10 @@ export function captureDispatcher(inner: Dispatcher, capture: WireCapture): Disp
         status: response.statusCode,
         text: new TextDecoder("utf-8").decode(bytes),
       });
-      const body = {
-        arrayBuffer: (): Promise<ArrayBuffer> => Promise.resolve(bytes.slice().buffer),
+      // A stream of the same bytes: the SDK reads the body by chunks (its size cap counts them).
+      const body = Object.assign(Readable.from([Buffer.from(bytes)]), {
         dump: (): Promise<void> => Promise.resolve(),
-      };
+      });
       return { ...response, body } as unknown as Dispatcher.ResponseData;
     },
     dispatch: (options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandler): boolean =>

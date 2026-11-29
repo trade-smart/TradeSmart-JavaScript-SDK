@@ -67,12 +67,16 @@ export interface OrderStatusUnknownOptions {
   httpStatus?: number | null;
   body?: string | null;
   slicedResult?: SlicedOrderResult | null;
+  /** The caller's `AbortSignal` reason, when the call was aborted after the request was sent. */
+  abortReason?: unknown;
 }
 
 /**
  * A state-changing request may or may not have been executed by the server. `httpStatus` and
  * `body` (redacted, at most 2000 characters) are set when a response was received;
- * `slicedResult` holds the partial result of `placeSlicedOrder` when one slice had this outcome.
+ * `slicedResult` holds the partial result of `placeSlicedOrder` when one slice had this outcome;
+ * `abortReason` holds the signal's reason when the caller aborted after the request was handed
+ * over (`undefined` otherwise).
  */
 export class OrderStatusUnknownError extends TradeSmartError {
   override name = "OrderStatusUnknownError";
@@ -80,6 +84,7 @@ export class OrderStatusUnknownError extends TradeSmartError {
   readonly httpStatus: number | null;
   readonly body: string | null;
   slicedResult: SlicedOrderResult | null;
+  readonly abortReason: unknown;
 
   constructor(endpoint: string, message: string, options: OrderStatusUnknownOptions = {}) {
     super(`${endpoint}: order status unknown: ${message}`);
@@ -87,6 +92,7 @@ export class OrderStatusUnknownError extends TradeSmartError {
     this.httpStatus = options.httpStatus ?? null;
     this.body = options.body == null ? null : redactText(options.body, BODY_LIMIT);
     this.slicedResult = options.slicedResult ?? null;
+    this.abortReason = options.abortReason;
   }
 }
 

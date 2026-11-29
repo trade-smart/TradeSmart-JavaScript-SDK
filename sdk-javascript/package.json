@@ -1,6 +1,6 @@
 {
   "name": "tradesmart",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "Official TradeSmart API V2 SDK for JavaScript and TypeScript (Node.js)",
   "homepage": "https://signup.tradesmartonline.in/?utm_source=TypeScriptSDK&utm_medium=Organic&utm_campaign=SDK_Open_Demat&utm_content=registry_sidebar&channel=Organic&platform=web",
   "repository": {
@@ -66,7 +66,9 @@
   "engines": {
     "node": ">=22.19"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/testing/**"
+  ],
   "scripts": {
     "test": "vitest run",
     "test:cov": "vitest run --coverage",
@@ -74,6 +76,8 @@
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json && node scripts/finish-bin.mjs",
+    "prepack": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && npm run build",
+    "prepublishOnly": "npm run pack:check",
     "pack:check": "npm pack --dry-run && publint && attw --pack --profile esm-only",
     "gen:models": "node --experimental-strip-types scripts/gen-models.ts"
   },

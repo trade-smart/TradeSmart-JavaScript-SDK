@@ -4,26 +4,37 @@
 // configuration error.
 import { PROG, parseCli, type Command } from "./args.js";
 import { CliCancelled, errnoReason, type CliIo, type ExitCode } from "./io.js";
-import { forgetCommand, login, otherEnvironmentKeys, tokenFileOf } from "./login.js";
+import {
+  foreignKeyFile,
+  forgetCommand,
+  login,
+  otherEnvironmentKeys,
+  tokenFileOf,
+} from "./login.js";
 import {
   KeyFileError,
   keyFilePath,
   deleteKeyFile,
   forgetKeys,
+  notAKeyFile,
   savedClientIds,
 } from "../token-store/key-file.js";
-import { deleteTokenFile } from "../token-store/token-file.js";
+import { deleteTokenFile, TokenFileError } from "../token-store/token-file.js";
 
 type LogoutCommand = Extract<Command, { command: "logout" }>;
 
-/** Delete the token file and say so. */
+/** Delete the token file and say so; a file that is not a token file is left alone. */
 async function removeLogin(io: CliIo, path: string): Promise<ExitCode> {
   try {
     const removed = await deleteTokenFile(path);
     io.stdout(removed ? `Removed the saved login at ${path}.` : `No saved login at ${path}.`);
     return 0;
   } catch (error) {
-    io.stderr(`Could not remove the saved login at ${path} (${errnoReason(error)}).`);
+    if (error instanceof TokenFileError) {
+      io.stderr(`Nothing removed: ${error.message}, so it was left as it is.`);
+    } else {
+      io.stderr(`Could not remove the saved login at ${path} (${errnoReason(error)}).`);
+    }
     return 1;
   }
 }
@@ -45,7 +56,11 @@ async function forgetSavedKeys(
       );
       return 0;
     } catch (error) {
-      if (error instanceof KeyFileError) {
+      if (error instanceof KeyFileError && foreignKeyFile(keysPath)) {
+        io.stderr(
+          `Cannot forget the keys of ${clientId}: ${notAKeyFile(keysPath)}, so it was left as it is.`,
+        );
+      } else if (error instanceof KeyFileError) {
         io.stderr(
           `Cannot forget the keys of ${clientId}: ${error.message}. Run \`${forget}\` ` +
             "(without --client-id) to remove the whole file.",
@@ -67,7 +82,12 @@ async function forgetSavedKeys(
   try {
     removed = await deleteKeyFile(keysPath);
   } catch (error) {
-    io.stderr(`Could not remove the saved keys at ${keysPath} (${errnoReason(error)}).`);
+    if (error instanceof KeyFileError) {
+      // Another program's credentials.json beside the token file: never ours to delete.
+      io.stderr(`No saved keys removed: ${error.message}, so it was left as it is.`);
+    } else {
+      io.stderr(`Could not remove the saved keys at ${keysPath} (${errnoReason(error)}).`);
+    }
     return 1;
   }
   if (!removed) io.stdout(`No saved keys at ${keysPath}.`);

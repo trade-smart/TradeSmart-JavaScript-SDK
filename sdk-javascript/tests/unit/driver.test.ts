@@ -4,15 +4,7 @@
 // is a mapping given to the code under test; no real TRADESMART_LIVE_* variable is read or set,
 // and no order is ever placed.
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -50,8 +42,9 @@ const DRIVER_SOURCE = path.resolve(HERE, "../live_orders/driver.ts");
 // it; the tests then share the loaded modules (the same files the driver imports).
 // (Specifiers in variables, as in the driver: `dist/` may not exist when the code is typechecked.)
 const BUILT_MODULES = ["../../dist/index.js", "../../dist/token-store/token-file.js", "undici"];
+// `dist/` is built once for the whole run by the vitest globalSetup (tests/setup/global-build.ts),
+// so these imports, and the tests that use the built SDK, never skip.
 beforeAll(async () => {
-  if (!existsSync(path.resolve(HERE, "../../dist/index.js"))) return;
   for (const specifier of BUILT_MODULES) await import(specifier);
 }, 120_000);
 const NONCE = "nonce-synthetic-0123456789";
@@ -129,7 +122,7 @@ async function converse(
     client,
     {
       nonce: extra.nonce ?? NONCE,
-      version: "2.1.1",
+      version: "2.1.2",
       environment: "uat",
       capture,
       secrets: extra.secrets ?? [],
@@ -194,7 +187,7 @@ describe("the handshake", () => {
     const run = await converse(w.client, w.capture, []);
     expect(run.hello).toEqual({
       sdk: "javascript",
-      version: "2.1.1",
+      version: "2.1.2",
       environment: "uat",
       client_id: "OFFLINE01",
       run: NONCE,
@@ -210,7 +203,7 @@ describe("the handshake", () => {
     const out: string[] = [];
     const code = await serve(Readable.from([]), { write: (t: string) => out.push(t) }, w.client, {
       nonce: "  ",
-      version: "2.1.1",
+      version: "2.1.2",
       environment: "uat",
       capture: w.capture,
     });
@@ -883,7 +876,7 @@ describe("the protocol loop", () => {
       Readable.from([text.slice(0, 10), text.slice(10, 50), text.slice(50)]),
       { write: (t: string) => out.push(t) },
       client,
-      { nonce: NONCE, version: "2.1.1", environment: "uat", capture: new WireCapture() },
+      { nonce: NONCE, version: "2.1.2", environment: "uat", capture: new WireCapture() },
     );
     expect(code).toBe(0);
     expect(calls).toEqual(["profile", "profile"]);
@@ -941,7 +934,7 @@ describe("the protocol loop", () => {
       Readable.from([request(1, "profile")]),
       { write: (t: string) => out.push(t) },
       client,
-      { nonce: NONCE, version: "2.1.1", environment: "uat", capture: new WireCapture() },
+      { nonce: NONCE, version: "2.1.2", environment: "uat", capture: new WireCapture() },
     );
     expect(code).toBe(1);
     expect(calls).toEqual([]);
@@ -1084,7 +1077,7 @@ describe("the start-up refusal", () => {
       Promise.resolve({
         client: w.client,
         capture: w.capture,
-        version: "2.1.1",
+        version: "2.1.2",
         environment: "uat",
         secrets: [],
         close,
@@ -1203,8 +1196,6 @@ describe("the environment the client is built for", () => {
 });
 
 describe("the program (tests/live_orders/driver.ts)", () => {
-  const dist = path.resolve(HERE, "../../dist/index.js");
-
   // The real program, as the harness starts it (Node's native type stripping), with a fake
   // environment that lacks the nonce or an opt-in: it must exit 2 before building anything.
   it.each([
@@ -1231,23 +1222,20 @@ describe("the program (tests/live_orders/driver.ts)", () => {
     // that ran past its limit, 5 s by default, even after spawnSync returned in time).
     60_000,
   );
-  it.skipIf(!existsSync(dist))(
-    "buildFromEnvironment builds from the environment given, and refuses without a login (no network)",
-    async () => {
-      const dir = mkdtempSync(path.join(tmpdir(), "tradesmart-driver-env-"));
-      try {
-        await expect(
-          buildFromEnvironment({
-            [NONCE_ENV]: NONCE,
-            TRADESMART_TOKEN_FILE: path.join(dir, "none.json"),
-            HOME: dir,
-          }),
-        ).rejects.toThrow(/TRADESMART_CLIENT_ID|access token/i);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    },
-  );
+  it("buildFromEnvironment builds from the environment given, and refuses without a login (no network)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tradesmart-driver-env-"));
+    try {
+      await expect(
+        buildFromEnvironment({
+          [NONCE_ENV]: NONCE,
+          TRADESMART_TOKEN_FILE: path.join(dir, "none.json"),
+          HOME: dir,
+        }),
+      ).rejects.toThrow(/TRADESMART_CLIENT_ID|access token/i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   const source = (): string => readFileSync(DRIVER_SOURCE, "utf8");
 
@@ -1269,7 +1257,6 @@ describe("the program (tests/live_orders/driver.ts)", () => {
 // Fix round 1: the program's own build path, and the entry guard.
 
 describe("buildFromEnvironment (the program's build path, offline)", () => {
-  const dist = path.resolve(HERE, "../../dist/index.js");
   const URLS = {
     TRADESMART_ENV: "uat",
     TRADESMART_ENV_BASE_URL: "https://uat.example.test/NorenWClientAPIV2",
@@ -1300,55 +1287,49 @@ describe("buildFromEnvironment (the program's build path, offline)", () => {
     return file;
   }
 
-  it.skipIf(!existsSync(dist))(
-    "builds from a Python-format saved login for TRADESMART_ENV=uat, sends no request, closes",
-    async () => {
-      const dir = mkdtempSync(path.join(tmpdir(), "tradesmart-driver-build-"));
-      chmodSync(dir, 0o700);
-      try {
-        const token = "synthetic-saved-login-token-0042";
-        const file = login(dir, "UAT123", token);
-        const built = await buildFromEnvironment({
+  it("builds from a Python-format saved login for TRADESMART_ENV=uat, sends no request, closes", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tradesmart-driver-build-"));
+    chmodSync(dir, 0o700);
+    try {
+      const token = "synthetic-saved-login-token-0042";
+      const file = login(dir, "UAT123", token);
+      const built = await buildFromEnvironment({
+        ...URLS,
+        [NONCE_ENV]: NONCE,
+        TRADESMART_TOKEN_FILE: file,
+        HOME: dir,
+      });
+      expect(built.client.clientId).toBe("UAT123");
+      expect(built.environment).toBe("uat");
+      expect(built.version).toBe("2.1.2");
+      expect(built.client.config.baseUrl).toBe(URLS.TRADESMART_ENV_BASE_URL);
+      expect(built.secrets).toContain(token);
+      expect(built.capture.dispatched).toBe(0); // building sends nothing
+      expect(String(built.client)).not.toContain(token);
+      await expect(built.close()).resolves.toBeUndefined();
+      expect(built.capture.dispatched).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a build with no usable token even when an app key is set (the driver never logs in)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tradesmart-driver-build-"));
+    try {
+      await expect(
+        buildFromEnvironment({
           ...URLS,
           [NONCE_ENV]: NONCE,
-          TRADESMART_TOKEN_FILE: file,
+          TRADESMART_TOKEN_FILE: path.join(dir, "uat-token.json"),
+          TRADESMART_CLIENT_ID: "UAT123",
+          TRADESMART_APP_KEY: "synthetic-app-key-0001",
           HOME: dir,
-        });
-        expect(built.client.clientId).toBe("UAT123");
-        expect(built.environment).toBe("uat");
-        expect(built.version).toBe("2.1.1");
-        expect(built.client.config.baseUrl).toBe(URLS.TRADESMART_ENV_BASE_URL);
-        expect(built.secrets).toContain(token);
-        expect(built.capture.dispatched).toBe(0); // building sends nothing
-        expect(String(built.client)).not.toContain(token);
-        await expect(built.close()).resolves.toBeUndefined();
-        expect(built.capture.dispatched).toBe(0);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it.skipIf(!existsSync(dist))(
-    "refuses a build with no usable token even when an app key is set (the driver never logs in)",
-    async () => {
-      const dir = mkdtempSync(path.join(tmpdir(), "tradesmart-driver-build-"));
-      try {
-        await expect(
-          buildFromEnvironment({
-            ...URLS,
-            [NONCE_ENV]: NONCE,
-            TRADESMART_TOKEN_FILE: path.join(dir, "uat-token.json"),
-            TRADESMART_CLIENT_ID: "UAT123",
-            TRADESMART_APP_KEY: "synthetic-app-key-0001",
-            HOME: dir,
-          }),
-        ).rejects.toThrow(/no usable login|log in/i);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    },
-  );
+        }),
+      ).rejects.toThrow(/no usable login|log in/i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("the entry guard compares real paths", () => {

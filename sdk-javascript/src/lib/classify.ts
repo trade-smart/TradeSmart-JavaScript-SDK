@@ -16,7 +16,7 @@ import {
 } from "../errors.js";
 import { parseJsonLossless } from "./json.js";
 import { canonicalEndpoint, isFailureWord, isSuccessWord, type EndpointInfo } from "./names.js";
-import { redactText, redactedBody } from "./redact.js";
+import { BODY_LIMIT, cleanServerText, redactText, redactedBody } from "./redact.js";
 
 /** One response to classify. */
 export interface ClassifyInput {
@@ -163,7 +163,11 @@ function build(
 /** `<Endpoint> failed: <emsg>` or the fixed text for a missing or blank `emsg` (§4.2). */
 export function failureMessage(endpoint: string, emsg: string | null): string {
   // Never a raw server value in a message: redacted first (the constructors do not redact it).
-  if (emsg !== null && !isBlankText(emsg)) return `${endpoint} failed: ${redactText(emsg)}`;
+  if (emsg !== null && !isBlankText(emsg)) {
+    // Redacted in full first (a secret at the cut stays masked), then cleaned and cut to 2000
+    // characters plus `…`, never between the halves of a surrogate pair.
+    return `${endpoint} failed: ${cleanServerText(redactText(emsg, Number.POSITIVE_INFINITY), BODY_LIMIT)}`;
+  }
   return `${endpoint} failed (no error message from the server)`;
 }
 

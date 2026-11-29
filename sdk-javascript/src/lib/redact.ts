@@ -2,19 +2,30 @@
 // the redacted keys (any case) and patterns, and the truncation of error bodies.
 import { JsonNumber } from "./json.js";
 
-/** Keys whose values are secrets (lower case; compared case-insensitively). */
+/**
+ * Keys whose values are secrets, in normalised form: lower case with `_` and `-` removed. A key
+ * is compared the same way, so `secretKey`, `SecretKey`, `secret_key` and `secret-key` all match.
+ */
 export const SENSITIVE_KEYS: ReadonlySet<string> = new Set([
   "authorization",
-  "access_token",
   "accesstoken",
   "susertoken",
-  "refresh_token",
+  "refreshtoken",
   "checksum",
   "code",
-  "secret_key",
-  "app_key",
+  "secretkey",
+  "appkey",
   "password",
 ]);
+
+function normalise(key: string): string {
+  return key.toLowerCase().replace(/[_-]/g, "");
+}
+
+/** A regex source for one normalised key, allowing `_` or `-` between its letters. */
+function keySource(name: string): string {
+  return name.split("").join("[_-]?"); // the names are ASCII letters
+}
 
 export const MASK = "***";
 
@@ -26,7 +37,7 @@ export const TOO_DEEP = "<response nested too deeply to show>";
 
 const MAX_DEPTH = 100;
 
-const KEYS_ALT = [...SENSITIVE_KEYS].join("|");
+const KEYS_ALT = [...SENSITIVE_KEYS].map(keySource).join("|");
 const BEARER = /Bearer\s+\S+/gi;
 // "key": "value" / 'key': 'value' (the value may hold escaped quotes), or "key": bare-token.
 const JSON_PAIR = new RegExp(
@@ -51,7 +62,27 @@ export function redactText(text: string, maxLen: number = BODY_LIMIT): string {
 }
 
 function isSensitive(key: string): boolean {
-  return SENSITIVE_KEYS.has(key.toLowerCase());
+  return SENSITIVE_KEYS.has(normalise(key));
+}
+
+// C0 and C1 controls, DEL and the bidi controls (embeddings, overrides, isolates). Written as
+// escapes: the source holds no literal bidi character (tests/unit/source-bidi.test.ts).
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const CONTROLS = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g;
+
+/**
+ * Server-controlled text made safe for an error message or a log line: every control character
+ * (CR, LF, ESC, ...) and bidi control becomes a space, and text longer than `max` is cut to `max`
+ * characters plus `…`, never between the two halves of a surrogate pair. It does not mask
+ * secrets: `redactText` does that.
+ */
+export function cleanServerText(text: string, max: number = 500): string {
+  const clean = text.replace(CONTROLS, " ");
+  if (clean.length <= max) return clean;
+  // A cut right after a high surrogate would leave half a pair: drop that half too.
+  const last = max > 0 ? clean.charCodeAt(max - 1) : 0;
+  const end = last >= 0xd800 && last <= 0xdbff ? max - 1 : max;
+  return `${clean.slice(0, end)}…`;
 }
 
 function isPlain(value: object): boolean {

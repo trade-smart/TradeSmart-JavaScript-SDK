@@ -22,8 +22,10 @@ TradeSmartError
 ```
 
 A bad argument that is a programming error rather than a data problem, such as an option name the
-SDK does not know, is a plain `TypeError`, and nothing is sent. An abort rejects with the signal's own
-reason (usually an `AbortError`), never an SDK error.
+SDK does not know, is a plain `TypeError`, and nothing is sent. An abort before the request was handed
+over, or on a read, rejects with the signal's own reason (usually an `AbortError`), never an SDK
+error; an abort after the hand-over on a write is an `OrderStatusUnknownError` (see
+[below](#what-counts-as-unknown-on-a-write)).
 
 ## Handling errors
 
@@ -75,7 +77,7 @@ try {
 | `RequestValidationError`  | `errors`: a list of `{ type, loc, msg }`; `loc` is the wire key (`["qty"]`); a nested path (OCO) keeps array positions as numbers (`["oivariable", 0, "d"]`, `["place_order_params", "prc"]`; the index is a number, so `loc` is `readonly (string | number)[]`); `msg` never holds the value |
 | `APIError` and subclasses | `endpoint`, `httpStatus` (`null` for the SDK's own checks), `emsg`, `requestTime`, `raw`                                                                                                                                                           |
 | `RateLimitError`          | the `APIError` fields and `retryAfter` (seconds, or `null`)                                                                                                                                                                                        |
-| `OrderStatusUnknownError` | `endpoint`, `httpStatus`, `body` (redacted, at most 2,000 characters), `slicedResult`                                                                                                                                                              |
+| `OrderStatusUnknownError` | `endpoint`, `httpStatus`, `body` (redacted, at most 2,000 characters), `slicedResult`, `abortReason`                                                                                                                                               |
 | `ResponseParseError`      | `endpoint`, `httpStatus`, `body`, `model`, `fields` (wire keys, never values), `protectedKey`                                                                                                                                                      |
 
 Errors on the REST path chain no `cause`: a cause could hold raw values or request headers.
@@ -104,7 +106,9 @@ export { numberFrom };
 
 The `emsg` attribute, like `raw`, `body` and every log line, has secrets masked (tokens, secret keys,
 checksums, codes): a server message that echoes one shows `***` instead. Masking is by key name and
-pattern; values you put into your own messages under other names are not masked.
+pattern; values you put into your own messages under other names are not masked. In the error
+`message`, control characters (CR, LF, escape sequences) and bidi controls of the server's text are
+replaced by spaces; the `emsg` attribute keeps them.
 
 ## What counts as "unknown" on a write
 
@@ -112,11 +116,13 @@ A state-changing call rejects with `OrderStatusUnknownError` when the request ma
 TradeSmart and no definitive answer came back: a timeout after sending, a dropped or reset
 connection, a gateway error page, a body that cannot be read, a body that is not JSON (including one
 containing `NaN` or `Infinity`, which JSON does not allow), a success that lacks the documented
-`stat` word, and **a non-certificate TLS error after the connection opened**. An abort after the
-request was handed over is not an SDK error: the call rejects with the signal's own reason, logs
-`unknown` with a WARNING and never resends; handle it like `OrderStatusUnknownError` (check
-`orders()`, a GTT or OCO: `pendingGtts()`, before sending anything again). A certificate failure, a refused connection, a connect timeout or no free
-connection provably sent nothing and reject with `NetworkError` or `RequestTimeoutError` instead.
+`stat` word, and **a non-certificate TLS error after the connection opened**. An **abort after the
+request was handed over** on a write rejects with `OrderStatusUnknownError`; its `abortReason` holds
+the signal's reason (`undefined` for every other cause). The call logs `unknown` with a WARNING and
+never resends: check `orders()` (a GTT or OCO: `pendingGtts()`) before sending anything again. An
+abort before the hand-over sent nothing and rejects with the signal's reason. A certificate failure,
+a refused connection, a connect timeout or no free connection provably sent nothing and reject with
+`NetworkError` or `RequestTimeoutError` instead.
 For a **read**, a body with `NaN` or `Infinity` is a `ResponseParseError`.
 
 The SDK never retries a write, whatever the failure. See

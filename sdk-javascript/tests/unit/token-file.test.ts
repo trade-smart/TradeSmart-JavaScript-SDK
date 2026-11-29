@@ -8,12 +8,14 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { AccessToken } from "../../src/auth.js";
 import {
   defaultTokenFilePath,
+  deleteTokenFile,
   formatTokenTimestamp,
   readTokenFile,
   TokenFileError,
@@ -181,6 +183,47 @@ describe("writeTokenFile", () => {
       }),
     ).rejects.toBe(boom);
     expect(readdirSync(dir)).toEqual([]);
+  });
+});
+
+describe("deleteTokenFile", () => {
+  it("removes a token file, also an expired or damaged one, and says when there is none", async () => {
+    const file = path.join(dir, "token.json");
+    expect(await deleteTokenFile(file)).toBe(false);
+    for (const text of [
+      body(),
+      body({ expires_at: "2020-01-01T06:00:00+05:30" }),
+      body({ issued_at: "not a time", access_token: "" }),
+    ]) {
+      put(text, 0o644);
+      expect(await deleteTokenFile(file), text).toBe(true);
+      expect(readdirSync(dir)).toEqual([]);
+    }
+  });
+
+  it("refuses a file that is not a token file and leaves it as it is", async () => {
+    for (const text of [
+      '{"token": "x", "refresh_token": "y", "client_id": "z", "expiry": "2026-01-01"}',
+      '{"access_token": "x", "token_type": "Bearer", "expires_at": 1}',
+      "{}",
+      "[]",
+      "not json",
+      "",
+    ]) {
+      const file = put(text);
+      const failure = deleteTokenFile(file);
+      await expect(failure, text).rejects.toBeInstanceOf(TokenFileError);
+      await expect(failure).rejects.toThrow(/not a TradeSmart token file/);
+      await expect(failure).rejects.not.toThrow(/refresh_token|"y"/);
+      expect(readFileSync(file, "utf8")).toBe(text);
+    }
+  });
+
+  it.runIf(posix)("a named pipe in the file's place is refused without hanging", async () => {
+    const file = path.join(dir, "token.json");
+    execFileSync("mkfifo", [file]);
+    await expect(deleteTokenFile(file)).rejects.toThrow(/not a TradeSmart token file/);
+    expect(statSync(file).isFIFO()).toBe(true);
   });
 });
 

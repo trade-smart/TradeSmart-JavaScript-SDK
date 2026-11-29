@@ -1,6 +1,6 @@
 # Reference
 
-Every public name of the `tradesmart` package. Version 2.1.1. The package is ESM-only (Node 22.19 or
+Every public name of the `tradesmart` package. Version 2.1.2. The package is ESM-only (Node 22.19 or
 newer, `"type": "module"`); there is one entry point, `tradesmart`.
 
 ## Conventions
@@ -155,6 +155,24 @@ The main entry `tradesmart` never loads the other entry points or the command's 
 the default logger; the `Logger` and `LogContext` types describe a custom one
 ([Logging](logging.md)).
 
+### Limits
+
+Fixed by the SDK (not settings):
+
+- **Response deadline**: one REST response, headers and body, must arrive within 6 × `readTimeout`
+  of the send (60 s at the default 10 s); `readTimeout` alone restarts with every chunk. Past it the
+  call fails like a read timeout: `RequestTimeoutError` for a read, `OrderStatusUnknownError` for an
+  order call (OCO and GTT writes included). The deadline applies to an injected `httpDispatcher`
+  too. The script-master download has its own deadline of 5 minutes (a timeout falls back to the
+  cached file when one exists).
+- **Response size**: a REST body above 32 MiB fails like a protocol error (`NetworkError` for a read,
+  `OrderStatusUnknownError` for an order call); nothing read is kept. An oversized read is not
+  retried (a repeat would be as large).
+- **Script master**: a download above 256 MiB, or a zip whose `.txt` member declares more than
+  512 MiB unpacked, is a `ResponseParseError` and nothing is written.
+- **Stream**: a WebSocket message above 1 MiB closes the socket (code 1009); the stream treats it
+  as a lost connection and reconnects.
+
 ## Helpers
 
 | Name                                       | What                                                                                                                                     |
@@ -166,7 +184,7 @@ the default logger; the `Logger` and `LogContext` types describe a custom one
 | `AccessToken`                              | The login result: `accessToken` (a masked `Secret`; `.reveal()` gives the text), `userId`, `issuedAt`, `expiresAt`, `isExpired()`        |
 | `Decimal`                                  | decimal.js, re-exported                                                                                                                  |
 | `isOco(gtt)`, `ocoSides(gtt)`              | OCO row helpers: is it an OCO; `{ stopLoss, target }` as `{ leg, triggerValue }`, or `null` when ambiguous (a repeated or equal trigger) |
-| `VERSION`                                  | `"2.1.1"`                                                                                                                                |
+| `VERSION`                                  | `"2.1.2"`                                                                                                                                |
 
 ## Enums
 

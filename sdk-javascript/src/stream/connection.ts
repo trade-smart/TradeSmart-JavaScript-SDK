@@ -15,6 +15,7 @@ import {
   TransportError,
 } from "../errors.js";
 import { makeLog, type Logger } from "../lib/log.js";
+import { cleanServerText, redactText } from "../lib/redact.js";
 import { systemClock, type Clock } from "../lib/ratelimit.js";
 import type { ConnectAck } from "../models/generated/stream.js";
 import {
@@ -40,6 +41,7 @@ import {
   type RawFrame,
 } from "./protocol.js";
 import { SnapshotCache, StateMachine, StreamState, SubscriptionRegistry } from "./state.js";
+import { WS_MAX_PAYLOAD } from "../transport/limits.js";
 
 /** Milliseconds a closing handshake may take before the socket is dropped (§9.7). */
 export const CLOSE_TIMEOUT_MS = 2000;
@@ -362,6 +364,8 @@ export class StreamConnection {
       ws = new WebSocket(this.#config.wsUrl, {
         headers: { "User-Agent": headerUserAgent(this.#config) },
         followRedirects: false,
+        // A larger message closes the socket with 1009: a lost connection (reconnect).
+        maxPayload: WS_MAX_PAYLOAD,
       });
     } catch (error) {
       throw new NetworkError(`WebSocket connection failed: ${errorKind(error)}`);
@@ -443,7 +447,7 @@ export class StreamConnection {
       );
       if (!ackAccepted(ack.status)) {
         throw new AuthenticationError(
-          `WebSocket authentication rejected (s=${String(ack.status)})`,
+          `WebSocket authentication rejected (s=${cleanServerText(redactText(String(ack.status)))})`,
           { endpoint: "WebSocket", httpStatus: null, raw: ack.raw },
         );
       }

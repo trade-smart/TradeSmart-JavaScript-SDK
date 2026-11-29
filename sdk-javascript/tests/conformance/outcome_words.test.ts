@@ -1,6 +1,8 @@
 // outcome_words.json: the order outcome log (logger tradesmart.orders) of one call, driven through
 // the real client and an undici MockAgent (sdk-behaviour.md §5.6; design §7.8). The vector's
-// `KeyboardInterrupt` is an abort fired from `onSent`: the call rejects with the abort reason.
+// `KeyboardInterrupt` is an abort fired from `onSent`, after the hand-over: a write rejects with
+// `OrderStatusUnknownError` carrying the signal's reason as `abortReason` (2.1.2, F1), a read with
+// the signal's reason itself; `errorName` names either `KeyboardInterrupt`.
 import { afterEach, describe, expect, it } from "vitest";
 import {
   errorName,

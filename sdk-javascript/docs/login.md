@@ -17,12 +17,20 @@ registered as the Redirect URL
 
 ## What `login` does
 
-1. Asks for what it does not have (Client ID, App Key, Secret Key; the Secret Key is typed without echo).
+1. Asks for what it does not have (Client ID, App Key, Secret Key; the Secret Key is typed without echo,
+   and no answer is kept in a line history, so the Up arrow at a later question cannot show it).
 2. Opens the TradeSmart login page in your browser and waits up to 120 seconds on
-   `127.0.0.1:8080` for the redirect to `/callback`. The first valid code wins; it is exchanged once.
+   `127.0.0.1:8080` for the redirect to `/callback`. The first valid code wins; it is exchanged once. Only
+   the browser's own page load can deliver it: a request whose `Host` is not `127.0.0.1`, `localhost`,
+   `[::1]` (or the `--listen-host` address), or that the browser marks as part of another page (an
+   image, a script or a `fetch`: `Sec-Fetch-Mode` other than `navigate`, `Sec-Fetch-Dest` other than
+   `document`), gets HTTP 400, does not use up the login, and the command prints one line naming the
+   kind of request it refused. A browser that sends no `Sec-Fetch-*` headers is accepted.
 3. If no browser can be opened, the port is busy, the wait runs out or you pass `--no-browser`, it prints
    the URL and asks you to paste the code or the whole redirect URL. This is a fallback: run on a machine
-   with a browser and the login completes by itself.
+   with a browser and the login completes by itself. When another program is listening on the port, the
+   command says so and does not open the browser itself (the redirect would reach that program); stop
+   that program and log in again, or open the URL yourself and paste the code from the address bar.
 4. Checks that the token belongs to the Client ID you asked for (TradeSmart has no OAuth `state`), and
    saves nothing if it does not.
 5. Saves the login and prints the name, the Client ID and the expiry (IST). The token is valid until the
@@ -62,13 +70,21 @@ per Client ID.
 - **Keys changed on the dashboard?** A login with outdated saved keys fails and the command says the
   saved keys were used and shows the command to forget them; run it and log in again.
 - **A damaged or unknown `credentials.json`** stops the login (exit `2`) with a message naming the file,
-  never its content, and the file is never overwritten.
+  never its content, and the file is never overwritten. When it is not a TradeSmart saved-keys file at
+  all (another program's `credentials.json`), the message says so: move or rename it.
 
 | Command                                              | Removes                                               |
 | ---------------------------------------------------- | ----------------------------------------------------- |
 | `npx tradesmart logout`                              | the saved login only; the saved keys stay             |
 | `npx tradesmart logout --forget-keys --client-id ID` | the saved login and that Client ID's saved keys       |
 | `npx tradesmart logout --forget-keys`                | the saved login and the saved keys of every Client ID |
+
+`logout` removes only files it recognises: a token file (a JSON object with `client_id`, `access_token`
+and `expires_at`, expired or not) and a saved-keys file (a JSON object with a numeric `version` and a
+`clients` object, as the SDK writes it, also one whose entries are damaged or whose version this SDK does
+not know). Any other file at those paths, for example another program's `credentials.json` (even one
+with a `version` key) or a `--token-file` that names some other file, is left as it is, and `logout`
+says so and exits `1`.
 
 ## Docker
 

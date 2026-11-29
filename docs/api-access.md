@@ -1,24 +1,24 @@
 # API access and login — TradeSmart API V2
 
 How to get API access to a TradeSmart account, how a session is obtained, how long it lasts and
-the security rules that apply. This page does not depend on the programming language; the Python guide's
-[Authentication](../sdk-python/docs/authentication.md) page shows how the SDK's login works.
+the security rules that apply. This page does not depend on the programming language; the JavaScript and
+TypeScript guide's [login command](../sdk-javascript/docs/login.md) page shows how the SDK's login works.
 Source: TradeSmart's official "App Creation" and "Authentication & Login Flow" documentation
 (https://apidocs.tradesmartonline.in/v2/).
 
 API access needs a TradeSmart trading account. No account yet? [Open one online][open-account].
 
-[open-account]: https://signup.tradesmartonline.in/?utm_source=PythonSDK&utm_medium=Organic&utm_campaign=SDK_Open_Demat&utm_content=api_access&channel=Organic&platform=web
+[open-account]: https://signup.tradesmartonline.in/?utm_source=TypeScriptSDK&utm_medium=Organic&utm_campaign=SDK_Open_Demat&utm_content=api_access&channel=Organic&platform=web
 
 ## Credentials
 
-| Credential | Issued by | Used for | Secret? |
-|---|---|---|---|
-| App Key | TradeSmart, at app registration (shown as **App ID** on the API Dashboard) | `client_id` query parameter of the login URL; checksum input | **Treat as private.** It is not a password (it appears in the login URL), but do not publish it; the SDK redacts it in logs |
-| Secret Key | TradeSmart, at app registration | checksum input | **Yes — server-side only** |
-| Client ID | your trading account | `uid` / `actid` in request bodies, WebSocket login | No |
-| Redirect URL | you register it | receives the one-time `code` | Must be a URL **you control** |
-| Static IP | you register it (IPv4 for now) | API access from that IP | Can be changed at most **2 times per day** (exchange rule) |
+| Credential   | Issued by                                                                  | Used for                                                     | Secret?                                                                                                                     |
+| ------------ | -------------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| App Key      | TradeSmart, at app registration (shown as **App ID** on the API Dashboard) | `client_id` query parameter of the login URL; checksum input | **Treat as private.** It is not a password (it appears in the login URL), but do not publish it; the SDK redacts it in logs |
+| Secret Key   | TradeSmart, at app registration                                            | checksum input                                               | **Yes — server-side only**                                                                                                  |
+| Client ID    | your trading account                                                       | `uid` / `actid` in request bodies, WebSocket login           | No                                                                                                                          |
+| Redirect URL | you register it                                                            | receives the one-time `code`                                 | Must be a URL **you control**                                                                                               |
+| Static IP    | you register it (IPv4 for now)                                             | API access from that IP                                      | Can be changed at most **2 times per day** (exchange rule)                                                                  |
 
 The SDK reads these from the environment variables `TRADESMART_CLIENT_ID`, `TRADESMART_APP_KEY`
 and `TRADESMART_SECRET_KEY` (and an existing token from `TRADESMART_ACCESS_TOKEN`), so no key needs
@@ -72,22 +72,22 @@ after sending, or an answer that is not a TradeSmart reply), start the login aga
 
 ### Worked checksum example (from TradeSmart's documentation)
 
-| Input | Value |
-|---|---|
-| App Key | `ABC` |
-| Secret Key | `123` |
-| Code | `x1y2z3` |
-| Combined string | `ABC123x1y2z3` |
-| SHA-256 hex | `7b482d7b380a3067eaba4c9c909b19253c4fa0edb5833e246401b8497c99a9c3` |
+| Input           | Value                                                              |
+| --------------- | ------------------------------------------------------------------ |
+| App Key         | `ABC`                                                              |
+| Secret Key      | `123`                                                              |
+| Code            | `x1y2z3`                                                           |
+| Combined string | `ABC123x1y2z3`                                                     |
+| SHA-256 hex     | `7b482d7b380a3067eaba4c9c909b19253c4fa0edb5833e246401b8497c99a9c3` |
 
 ## Token lifetime
 
 **TradeSmart's rule:** an access token is **valid until the next 06:00 IST** (Asia/Kolkata, fixed
 UTC+05:30, no DST) after it was issued.
 
-| Issued at (IST) | Expires at |
-|---|---|
-| 05:59:59 on day D | 06:00 on day D |
+| Issued at (IST)   | Expires at       |
+| ----------------- | ---------------- |
+| 05:59:59 on day D | 06:00 on day D   |
 | 06:00:00 on day D | 06:00 on day D+1 |
 | 15:30:00 on day D | 06:00 on day D+1 |
 

@@ -4,10 +4,17 @@
 // every request; an SDK semaphore in front of the pool gives the pool-wait timeout; every
 // request is fully built before it is handed to undici. Config values are seconds; undici and
 // timers take milliseconds.
-import { Agent, type Dispatcher } from "undici";
+import { Agent, type Dispatcher, errors } from "undici";
 import { type ClientConfig, headerUserAgent } from "../config.js";
 import { ConfigurationError } from "../errors.js";
 import { PoolWaitTimeout, TransportFailure } from "./failures.js";
+import {
+  MAX_RESPONSE_BYTES,
+  MAX_TIMER_MS,
+  RESPONSE_DEADLINE_EXCEEDED,
+  RESPONSE_TOO_LARGE,
+  responseDeadlineMs,
+} from "./limits.js";
 
 /** A request ready to send: URL, headers (no `User-Agent`; the transport sets it) and body bytes. */
 export interface PreparedRequest {
@@ -24,6 +31,10 @@ export interface SendOptions {
   signal?: AbortSignal | undefined;
   /** Called once, synchronously, right after the request was handed to undici. Must not throw. */
   onSent?: (() => void) | undefined;
+  /** The longest body read; default `MAX_RESPONSE_BYTES`. Past it: `remote_protocol_error`. */
+  maxBytes?: number | undefined;
+  /** The total time for the response from the hand-over, ms; default `responseDeadlineMs(cfg)`. */
+  deadlineMs?: number | undefined;
 }
 
 export interface TransportResponse {
@@ -36,9 +47,6 @@ export interface TransportResponse {
 }
 
 export const CLOSED_MESSAGE = "client is closed; create a new client";
-
-/** The longest delay a Node timer takes (2^31 - 1 ms); a longer one fires after 1 ms. */
-const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * Seconds to whole milliseconds for undici and timers, clamped to [1, 2^31 - 1]: undici reads 0
@@ -138,13 +146,16 @@ export class HttpTransport {
 
   /**
    * Send `req` once (never retried here). Rejects with `ConfigurationError` after `close()`,
-   * `signal.reason` on abort, or a `TransportFailure` (see failures.ts).
+   * `signal.reason` on abort, or a `TransportFailure` (see failures.ts). After the hand-over the
+   * response (headers and body) must arrive within `deadlineMs` (default `responseDeadlineMs`;
+   * else `read_timeout`) and the body may not exceed `maxBytes` (else `remote_protocol_error`);
+   * see limits.ts.
    */
   async send(req: PreparedRequest, opts: SendOptions): Promise<TransportResponse> {
     if (this.isClosed()) throw new ConfigurationError(CLOSED_MESSAGE);
     const signal = opts.signal;
     signal?.throwIfAborted();
-    const built = this.build(req, signal);
+    const built = this.build(req);
 
     const waitMs = ms(opts.stateChanging ? this.cfg.connectTimeout : this.cfg.readTimeout);
     let release: () => void;
@@ -155,11 +166,20 @@ export class HttpTransport {
       throw TransportFailure.from(e, "pool");
     }
 
+    // The request's own signal: aborted by the caller's signal (with its reason) or by the
+    // response deadline, so either tears the request down.
+    const internal = new AbortController();
+    const onCallerAbort = (): void => {
+      internal.abort(signal?.reason);
+    };
+    built.signal = internal.signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       signal?.throwIfAborted();
       // close() may have run while this send waited for its permit: never hand it to a closed
       // pool (nothing is sent; an order logs not_sent, §5.6).
       if (this.isClosed()) throw new ConfigurationError(CLOSED_MESSAGE);
+      signal?.addEventListener("abort", onCallerAbort, { once: true });
       let pending: Promise<Dispatcher.ResponseData>;
       try {
         pending = this.dispatcher.request(built);
@@ -179,20 +199,31 @@ export class HttpTransport {
         );
         throw e;
       }
+      // The total deadline for headers and body, from the hand-over; it does not rely on the
+      // dispatcher honouring the abort (an injected one may not).
+      const deadlineMs = opts.deadlineMs ?? responseDeadlineMs(this.cfg);
+      const expired = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const failure = new TransportFailure("read_timeout", true, RESPONSE_DEADLINE_EXCEEDED);
+          internal.abort(failure);
+          void pending.then(
+            (r) => r.body.destroy(),
+            () => undefined,
+          );
+          reject(failure);
+        }, deadlineMs);
+      });
       try {
-        const res = await pending;
-        const bodyBytes = new Uint8Array(await res.body.arrayBuffer());
-        return {
-          status: res.statusCode,
-          headers: flattenHeaders(res.headers),
-          bodyText: new TextDecoder("utf-8").decode(bodyBytes),
-          bodyBytes,
-        };
+        return await Promise.race([receive(pending, opts.maxBytes ?? MAX_RESPONSE_BYTES), expired]);
       } catch (e) {
+        // The caller's abort keeps priority over the deadline and the size cap.
         signal?.throwIfAborted();
+        if (e instanceof TransportFailure) throw e;
         throw TransportFailure.from(e, "sent");
       }
     } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onCallerAbort);
       release();
     }
   }
@@ -215,7 +246,7 @@ export class HttpTransport {
   }
 
   /** Every check before anything is sent (§5.2): a failure is `build_error`, nothing sent. */
-  private build(req: PreparedRequest, signal: AbortSignal | undefined): Built {
+  private build(req: PreparedRequest): Built {
     const fail = (reason: string): TransportFailure =>
       new TransportFailure("build_error", false, reason);
     let url: URL;
@@ -243,9 +274,75 @@ export class HttpTransport {
       // Never follow a redirect, also through an injected redirect-following dispatcher (§3.1).
       maxRedirections: 0,
     };
-    if (signal !== undefined) built.signal = signal;
     return built;
   }
+}
+
+/**
+ * The response with its body read by chunks and counted: past `maxBytes` the body is destroyed
+ * (which aborts the request) and nothing read is kept; the failure is `remote_protocol_error`.
+ * Chunks are kept as delivered (no copy) until the end, then joined once.
+ */
+async function receive(
+  pending: Promise<Dispatcher.ResponseData>,
+  maxBytes: number,
+): Promise<TransportResponse> {
+  const res = await pending;
+  const body = res.body;
+  const bodyBytes = await new Promise<Uint8Array>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let done = false;
+    const finish = (error: unknown, bytes?: Uint8Array): void => {
+      if (done) return;
+      done = true;
+      if (bytes !== undefined) resolve(bytes);
+      // The underlying error (or the SDK's own failure) is classified by the caller.
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+      else reject(error);
+    };
+    body.on("data", (data: Buffer | Uint8Array | string) => {
+      if (done) return;
+      // An injected dispatcher's stream may hand over strings: counted and copied as UTF-8 bytes.
+      const chunk =
+        typeof data === "string"
+          ? Buffer.from(data, "utf8")
+          : Buffer.isBuffer(data)
+            ? data
+            : Buffer.from(data);
+      total += chunk.length;
+      if (total > maxBytes) {
+        chunks.length = 0;
+        finish(new TransportFailure("remote_protocol_error", true, RESPONSE_TOO_LARGE));
+        body.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    body.on("end", () => {
+      const out = new Uint8Array(total);
+      let at = 0;
+      for (const chunk of chunks) {
+        out.set(chunk, at);
+        at += chunk.length;
+      }
+      chunks.length = 0;
+      finish(null, out);
+    });
+    body.on("error", (error) => {
+      finish(error);
+    });
+    body.on("close", () => {
+      // Closed without an end or an error: the body was cut short.
+      finish(new errors.RequestAbortedError());
+    });
+  });
+  return {
+    status: res.statusCode,
+    headers: flattenHeaders(res.headers),
+    bodyText: new TextDecoder("utf-8").decode(bodyBytes),
+    bodyBytes,
+  };
 }
 
 function flattenHeaders(

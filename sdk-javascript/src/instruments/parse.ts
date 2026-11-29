@@ -69,10 +69,9 @@ function checkField(field: string): string {
  * is quoted (`""` is one quote, the delimiter and line breaks are literal), a quote elsewhere is
  * literal, characters after a closing quote are appended, `\n`, `\r` and `\r\n` end a record.
  */
-function records(text: string, delimiter: string): string[][] {
+function* records(text: string, delimiter: string): Generator<string[], void, undefined> {
   const delim = delimiter.charCodeAt(0);
   const n = text.length;
-  const out: string[][] = [];
   let i = 0;
   while (i < n) {
     const row: string[] = [];
@@ -125,16 +124,14 @@ function records(text: string, delimiter: string): string[][] {
       if (c === CR && i < n && text.charCodeAt(i) === LF) i += 1;
       break;
     }
-    out.push(row);
+    yield row;
   }
-  return out;
 }
 
-/** Parse script-master text (already decoded) into header-keyed rows. */
-function parseText(text: string): ScriptMasterRow[] {
+/** The header-keyed rows of script-master text (already decoded), one at a time. */
+function* rowsOf(text: string): Generator<ScriptMasterRow, void, undefined> {
   if (text.includes("\x00")) throw new CsvError("line contains NUL");
   let header: string[] | null = null;
-  const rows: ScriptMasterRow[] = [];
   for (const raw of records(text, chooseDelimiter(text))) {
     if (!raw.some((cell) => cell.trim() !== "")) continue;
     if (header === null) {
@@ -147,9 +144,28 @@ function parseText(text: string): ScriptMasterRow[] {
     for (let k = 0; k < width; k += 1) entries.push([names[k] ?? "", (raw[k] ?? "").trim()]);
     // fromEntries defines own properties (a "__proto__" header never sets the prototype);
     // with duplicate header names the last column wins.
-    rows.push(Object.fromEntries(entries));
+    yield Object.fromEntries(entries);
   }
-  return rows;
+}
+
+function decodeText(bytes: Uint8Array, fileName: string): string {
+  try {
+    // `ignoreBOM: false` (the default) drops one leading byte-order mark.
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw scriptMasterParseError(
+      `script master file ${fileName} is not valid UTF-8 text; ` +
+        "delete it and download the instruments again",
+    );
+  }
+}
+
+function csvFailure(e: unknown, fileName: string): unknown {
+  if (!(e instanceof CsvError)) return e;
+  return scriptMasterParseError(
+    `script master file ${fileName} is not a valid script master (${e.message}); ` +
+      "delete it and download the instruments again",
+  );
 }
 
 /**
@@ -158,23 +174,36 @@ function parseText(text: string): ScriptMasterRow[] {
  * for the file to be deleted and downloaded again. `fileName` is only used in the message.
  */
 export function parseScriptMaster(bytes: Uint8Array, fileName: string): ScriptMasterRow[] {
-  let text: string;
+  const text = decodeText(bytes, fileName);
   try {
-    // `ignoreBOM: false` (the default) drops one leading byte-order mark.
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    throw scriptMasterParseError(
-      `script master file ${fileName} is not valid UTF-8 text; ` +
-        "delete it and download the instruments again",
-    );
-  }
-  try {
-    return parseText(text);
+    return [...rowsOf(text)];
   } catch (e) {
-    if (!(e instanceof CsvError)) throw e;
-    throw scriptMasterParseError(
-      `script master file ${fileName} is not a valid script master (${e.message}); ` +
-        "delete it and download the instruments again",
-    );
+    throw csvFailure(e, fileName);
   }
+}
+
+/** Rows between two yields to the event loop in `parseScriptMasterAsync`. */
+export const PARSE_YIELD_ROWS = 10_000;
+
+/**
+ * `parseScriptMaster` that yields to the event loop (`setImmediate`) every 10,000 rows, so a
+ * large file never blocks stream heartbeats or order sends; same rows, same errors.
+ */
+export async function parseScriptMasterAsync(
+  bytes: Uint8Array,
+  fileName: string,
+): Promise<ScriptMasterRow[]> {
+  const text = decodeText(bytes, fileName);
+  const rows: ScriptMasterRow[] = [];
+  try {
+    for (const row of rowsOf(text)) {
+      rows.push(row);
+      if (rows.length % PARSE_YIELD_ROWS === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+  } catch (e) {
+    throw csvFailure(e, fileName);
+  }
+  return rows;
 }

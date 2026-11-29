@@ -16,6 +16,8 @@
     "allowImportingTsExtensions": true,
     "paths": {
       "tradesmart": ["./src/index.ts"],
+      "tradesmart/analytics": ["./src/analytics/index.ts"],
+      "tradesmart/greeks": ["./src/greeks/index.ts"],
       "tradesmart/testing": ["./src/testing/index.ts"]
     }
   },
