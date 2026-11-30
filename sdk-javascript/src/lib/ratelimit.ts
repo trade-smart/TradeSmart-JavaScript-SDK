@@ -36,11 +36,18 @@ export const systemClock: Clock = {
 /** `[count, window in milliseconds]`. */
 type Window = readonly [number, number];
 
+/** The `option_chain` group (§3.4): 5 per second and 60 per minute, TradeSmart's own numbers. */
+const OPTION_CHAIN_WINDOWS: readonly Window[] = [
+  [5, 1000],
+  [60, 60_000],
+];
+
 /** The group name used in messages (§3.4: the orders group is `place_order`). */
 const GROUP_NAMES: Readonly<Record<RateGroup, string>> = {
   orders: "place_order",
   quotes: "quotes",
   tpseries: "tpseries",
+  option_chain: "option_chain",
 };
 
 function describeWindow(window: Window | null): string {
@@ -134,6 +141,8 @@ export class RateLimiter {
       ),
       quotes: new Limiter(quoteWindows, clock),
       tpseries: new Limiter(quoteWindows, clock),
+      // Fixed (§3.4): not a ClientConfig setting, cannot be raised or turned off.
+      option_chain: new Limiter(OPTION_CHAIN_WINDOWS, clock),
     };
   }
 

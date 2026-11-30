@@ -1,7 +1,8 @@
 # Reference
 
-Every public name of the `tradesmart` package. Version 2.1.2. The package is ESM-only (Node 22.19 or
-newer, `"type": "module"`); there is one entry point, `tradesmart`.
+Every public name of the `tradesmart` package. Version 2.2.0. The package is ESM-only (Node 22.19 or
+newer, `"type": "module"`); the main entry point is `tradesmart` (also `tradesmart/greeks`,
+`tradesmart/analytics` and `tradesmart/testing`).
 
 ## Conventions
 
@@ -28,53 +29,55 @@ const client = new TradeSmart("CLIENT_ID", {
   appKey: "YOUR_APP_KEY", // for loginUrl() and generateSession(); optional
   secretKey: "YOUR_SECRET_KEY", // for generateSession(); optional
   config: ClientConfig.create({ readTimeout: 20 }), // or a plain object; optional
-  // httpDispatcher: an undici Dispatcher, used as is and never closed; optional
+  // httpDispatcher: an undici Dispatcher, used as is and never closed; optional. It must return
+  // undici's streaming body: one whose body offers only arrayBuffer() fails (read: NetworkError,
+  // write: OrderStatusUnknownError)
 });
 const fromEnvironment = TradeSmart.fromEnv({ config: { readTimeout: 20 }, env: process.env });
 await client.close();
 await fromEnvironment.close();
 ```
 
-| Method                                                                 | Endpoint                                        | Resolves with                                                                         |
-| ---------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `loginUrl()` (sync)                                                    | n/a                                             | the authorize URL (needs `appKey`)                                                    |
-| `generateSession(code)`                                                | `GenAcsTok`                                     | `AccessToken` (also stored)                                                           |
-| `setAccessToken(token)` (sync)                                         | n/a                                             | nothing                                                                               |
-| `profile()`                                                            | `UserDetails`                                   | `UserDetails`                                                                         |
-| `margins()`                                                            | `Limits`                                        | `Limits`                                                                              |
-| `positions()`                                                          | `PositionBook`                                  | `Position[]`                                                                          |
-| `holdings({ product })`                                                | `Holdings`                                      | `Holding[]`                                                                           |
-| `orders()`                                                             | `OrderBook`                                     | `Order[]`                                                                             |
-| `orderHistory(orderId)`                                                | `SingleOrdHist`                                 | `OrderHistoryEntry[]`                                                                 |
-| `trades()`                                                             | `TradeBook`                                     | `Trade[]`                                                                             |
-| `placeOrder(params)`                                                   | `PlaceOrder`                                    | the order id                                                                          |
-| `placeSlicedOrder(params)`                                             | `PlaceOrder`, repeated                          | `SlicedOrderResult`                                                                   |
-| `modifyOrder(orderId, params)`                                         | `ModifyOrder`                                   | the order id                                                                          |
-| `cancelOrder(orderId)`                                                 | `CancelOrder`                                   | the order id                                                                          |
-| `exitOrder(orderId, product)`                                          | `ExitSNOOrder`                                  | the order id                                                                          |
-| `orderMargin(params)`                                                  | `GetOrderMargin`                                | `OrderMargin`                                                                         |
-| `placeGtt(params)`                                                     | `PlaceGTTOrder`                                 | the alert id                                                                          |
-| `modifyGtt(alertId, params)`                                           | `ModifyGTTOrder`                                | the acknowledged alert id                                                             |
-| `cancelGtt(alertId)`                                                   | `CancelGTTOrder`                                | the acknowledged alert id                                                             |
-| `pendingGtts()`                                                        | `GetPendingGTTOrder`                            | `Gtt[]`                                                                               |
-| `triggeredGtts()`                                                      | `GetTrgOi`                                      | `TriggeredGtt[]`                                                                      |
-| `gttAlertTypes()`                                                      | `GetEnabledGTTs`                                | `string[]`                                                                            |
-| `placeOco(params)`                                                     | `PlaceOCOOrder`                                 | the alert id                                                                          |
-| `modifyOco(alertId, params)`                                           | `ModifyOCOOrder`                                | the acknowledged alert id                                                             |
-| `cancelOco(alertId)`                                                   | `CancelOCOOrder`                                | the acknowledged alert id                                                             |
-| `searchInstruments(text)`                                              | `SearchScrip`                                   | `ScripMatch[]`                                                                        |
-| `quote(exchange, token)`                                               | `GetQuotes`                                     | `Quote`                                                                               |
-| `securityInfo(exchange, token)`                                        | `GetSecurityInfo`                               | `SecurityInfo`                                                                        |
-| `optionChain(exchange, tradingsymbol, strikePrice, count)`             | `GetOptionChain`                                | `OptionContract[]`                                                                    |
-| `historicalData(exchange, token, { fromDate, toDate, interval })`      | `TPSeries`                                      | `Candle[]`                                                                            |
-| `dailyHistory(exchange, tradingsymbol, fromDate, toDate)`              | `EODChartData`                                  | `DailyCandle[]`                                                                       |
-| `optionGreeks(exchange, tradingsymbol, options)`                       | script master + `GetQuotes` (at most two)       | `OptionGreeks` ([Option Greeks](greeks.md))                                           |
-| `optionChainSnapshot(exchange, tradingsymbol, strikePrice, { count })` | `GetOptionChain` + one `GetQuotes` per contract | `OptionChainSnapshot` with `pcr()` and `maxPain()` ([Option analytics](analytics.md)) |
-| `buildup(exchange, token)`                                             | `GetQuotes` + `TPSeries`                        | `BuildupReading`                                                                      |
-| `instruments(exchange)`                                                | script master file                              | header-keyed rows of strings                                                          |
-| `downloadInstruments(exchange, { destDir, force })`                    | script master file                              | the file path                                                                         |
-| `request(endpoint, payload, { stateChanging, expect })`                | any                                             | the parsed JSON body                                                                  |
-| `close()`                                                              | n/a                                             | nothing; later calls reject                                                           |
+| Method                                                                 | Endpoint                                                                                      | Resolves with                                                                         |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `loginUrl()` (sync)                                                    | n/a                                                                                           | the authorize URL (needs `appKey`)                                                    |
+| `generateSession(code)`                                                | `GenAcsTok`                                                                                   | `AccessToken` (also stored)                                                           |
+| `setAccessToken(token)` (sync)                                         | n/a                                                                                           | nothing                                                                               |
+| `profile()`                                                            | `UserDetails`                                                                                 | `UserDetails`                                                                         |
+| `margins()`                                                            | `Limits`                                                                                      | `Limits`                                                                              |
+| `positions()`                                                          | `PositionBook`                                                                                | `Position[]`                                                                          |
+| `holdings({ product })`                                                | `Holdings`                                                                                    | `Holding[]`                                                                           |
+| `orders()`                                                             | `OrderBook`                                                                                   | `Order[]`                                                                             |
+| `orderHistory(orderId)`                                                | `SingleOrdHist`                                                                               | `OrderHistoryEntry[]`                                                                 |
+| `trades()`                                                             | `TradeBook`                                                                                   | `Trade[]`                                                                             |
+| `placeOrder(params)`                                                   | `PlaceOrder`                                                                                  | the order id                                                                          |
+| `placeSlicedOrder(params)`                                             | `PlaceOrder`, repeated                                                                        | `SlicedOrderResult`                                                                   |
+| `modifyOrder(orderId, params)`                                         | `ModifyOrder`                                                                                 | the order id                                                                          |
+| `cancelOrder(orderId)`                                                 | `CancelOrder`                                                                                 | the order id                                                                          |
+| `exitOrder(orderId, product)`                                          | `ExitSNOOrder`                                                                                | the order id                                                                          |
+| `orderMargin(params)`                                                  | `GetOrderMargin`                                                                              | `OrderMargin`                                                                         |
+| `placeGtt(params)`                                                     | `PlaceGTTOrder`                                                                               | the alert id                                                                          |
+| `modifyGtt(alertId, params)`                                           | `ModifyGTTOrder`                                                                              | the acknowledged alert id                                                             |
+| `cancelGtt(alertId)`                                                   | `CancelGTTOrder`                                                                              | the acknowledged alert id                                                             |
+| `pendingGtts()`                                                        | `GetPendingGTTOrder`                                                                          | `Gtt[]`                                                                               |
+| `triggeredGtts()`                                                      | `GetTrgOi`                                                                                    | `TriggeredGtt[]`                                                                      |
+| `gttAlertTypes()`                                                      | `GetEnabledGTTs`                                                                              | `string[]`                                                                            |
+| `placeOco(params)`                                                     | `PlaceOCOOrder`                                                                               | the alert id                                                                          |
+| `modifyOco(alertId, params)`                                           | `ModifyOCOOrder`                                                                              | the acknowledged alert id                                                             |
+| `cancelOco(alertId)`                                                   | `CancelOCOOrder`                                                                              | the acknowledged alert id                                                             |
+| `searchInstruments(text)`                                              | `SearchScrip`                                                                                 | `ScripMatch[]`                                                                        |
+| `quote(exchange, token)`                                               | `GetQuotes`                                                                                   | `Quote`                                                                               |
+| `securityInfo(exchange, token)`                                        | `GetSecurityInfo`                                                                             | `SecurityInfo`                                                                        |
+| `optionChain(exchange, tradingsymbol, strikePrice, count)`             | `GetOptionChain` (5 / s, 60 / min, fixed; `count` 1 to 50)                                    | `OptionContract[]`                                                                    |
+| `historicalData(exchange, token, { fromDate, toDate, interval })`      | `TPSeries`                                                                                    | `Candle[]`                                                                            |
+| `dailyHistory(exchange, tradingsymbol, fromDate, toDate)`              | `EODChartData`                                                                                | `DailyCandle[]`                                                                       |
+| `optionGreeks(exchange, tradingsymbol, options)`                       | script master + `GetQuotes` (at most two)                                                     | `OptionGreeks` ([Option Greeks](greeks.md))                                           |
+| `optionChainSnapshot(exchange, tradingsymbol, strikePrice, { count })` | `GetOptionChain` + one `GetQuotes` per contract (1 + 4 × `count` requests, 101 at `count` 25) | `OptionChainSnapshot` with `pcr()` and `maxPain()` ([Option analytics](analytics.md)) |
+| `buildup(exchange, token)`                                             | `GetQuotes` + `TPSeries`                                                                      | `BuildupReading`                                                                      |
+| `instruments(exchange)`                                                | script master file                                                                            | header-keyed rows of strings                                                          |
+| `downloadInstruments(exchange, { destDir, force })`                    | script master file                                                                            | the file path                                                                         |
+| `request(endpoint, payload, { stateChanging, expect })`                | any                                                                                           | the parsed JSON body                                                                  |
+| `close()`                                                              | n/a                                                                                           | nothing; later calls reject                                                           |
 
 `accessToken` (getter) returns the held token. `clientId` and `config` are public read-only
 properties. The client prints as `TradeSmart(client_id=...)` and never shows its token or keys.
@@ -124,17 +127,18 @@ try {
 `onDepth`, `onOrderUpdate`, `onPosition`, `onConnect`, `onDisconnect`, `onReconnect`, `onError`,
 `onStateChange`) and `config`.
 
-| Member                                                   | What                                                        |
-| -------------------------------------------------------- | ----------------------------------------------------------- |
-| `connect({ timeoutMs })`                                 | Open and authenticate; resolves once `CONNECTED`            |
-| `close()`                                                | Stop; idempotent                                            |
-| `subscribeTouchline(keys)`, `unsubscribeTouchline(keys)` | Touchline                                                   |
-| `subscribeDepth(keys)`, `unsubscribeDepth(keys)`         | Depth                                                       |
-| `subscribeOrders()`, `unsubscribeOrders()`               | Order updates                                               |
-| `subscribePositions()`, `unsubscribePositions()`         | Position updates                                            |
-| `snapshot(key)`                                          | The latest merged wire fields (text values) or `null`       |
-| `state`, `reconnectCount`, `heartbeatAcks`, `closed`     | Status; `closed` resolves with `null` or the terminal error |
-| `for await (const message of stream)`                    | Iterate the delivered messages                              |
+| Member                                                                                         | What                                                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connect({ timeoutMs })`                                                                       | Open and authenticate; resolves once `CONNECTED`                                                                                                                                                                              |
+| `close()`                                                                                      | Stop; idempotent                                                                                                                                                                                                              |
+| `subscribeTouchline(keys)`, `unsubscribeTouchline(keys)`                                       | Touchline                                                                                                                                                                                                                     |
+| `subscribeDepth(keys)`, `unsubscribeDepth(keys)`                                               | Depth                                                                                                                                                                                                                         |
+| `subscribeOrders()`, `unsubscribeOrders()`                                                     | Order updates                                                                                                                                                                                                                 |
+| `subscribePositions()`, `unsubscribePositions()`                                               | Position updates                                                                                                                                                                                                              |
+| `snapshot(key)`                                                                                | The latest merged wire fields (text values) or `null`                                                                                                                                                                         |
+| `optionChain(exchange, symbol, { expiry, strike, count, underlying, autoRecenter, onUpdate })` | A `LiveOptionChain`: `rows()`, `snapshot()`, `recenter(strike)`, `close()` (and `await using`), `centre`, `strikes`, `expiry`, `closed`; no REST calls ([Option analytics](analytics.md#live-option-chain-streamoptionchain)) |
+| `state`, `reconnectCount`, `heartbeatAcks`, `closed`                                           | Status; `closed` resolves with `null` or the terminal error                                                                                                                                                                   |
+| `for await (const message of stream)`                                                          | Iterate the delivered messages                                                                                                                                                                                                |
 
 See [Streaming](stream.md).
 
@@ -184,7 +188,7 @@ Fixed by the SDK (not settings):
 | `AccessToken`                              | The login result: `accessToken` (a masked `Secret`; `.reveal()` gives the text), `userId`, `issuedAt`, `expiresAt`, `isExpired()`        |
 | `Decimal`                                  | decimal.js, re-exported                                                                                                                  |
 | `isOco(gtt)`, `ocoSides(gtt)`              | OCO row helpers: is it an OCO; `{ stopLoss, target }` as `{ leg, triggerValue }`, or `null` when ambiguous (a repeated or equal trigger) |
-| `VERSION`                                  | `"2.1.2"`                                                                                                                                |
+| `VERSION`                                  | `"2.2.0"`                                                                                                                                |
 
 ## Enums
 
@@ -208,9 +212,12 @@ code.
 
 Exported types (all fields `readonly`, camelCase): `UserDetails`, `ProductInfo`, `Limits`, `Position`,
 `Holding`, `HoldingInstrument`, `Order`, `OrderHistoryEntry`, `Trade`, `OrderAck`, `OrderMargin`,
-`SlicedOrderResult`, `Gtt`, `TriggeredGtt`, `OcoLegRow`, `OcoTrigger`, `OcoSide`, `OcoLeg`, `PlaceOcoParams`, `ModifyOcoParams`, `ScripMatch`, `Quote`, `SecurityInfo`, `OptionContract`,
-`Candle`, `DailyCandle`, `OptionGreeks`, `OptionChainSnapshot`, `ChainRow`, `MaxPain`, `BuildupReading`, and for the stream `TouchlineAck`, `TouchlineFeed`, `DepthAck`, `DepthFeed`,
-`OrderUpdate`, `PositionAck`, `PositionUpdate`, `ConnectAck`, `HeartbeatAck`, `UnsubscribeAck`,
+`SlicedOrderResult`, `Gtt`, `TriggeredGtt`, `OcoLegRow`, `OcoTrigger`, `OcoSide`, `OcoLeg`,
+`PlaceOcoParams`, `ModifyOcoParams`, `ScripMatch`, `Quote`, `SecurityInfo`, `OptionContract`, `Candle`,
+`DailyCandle`, `OptionGreeks`, `OptionChainSnapshot`, `ChainRow` (live chains also fill the optional
+`bid`, `ask`, `previousOpenInterest`, `updatedAt`; `null` in `optionChainSnapshot`), `MaxPain`,
+`BuildupReading`, `LiveOptionChain`, `OptionChainOptions`, `OnUpdate`, and for the stream
+`TouchlineAck`, `TouchlineFeed`, `DepthAck`, `DepthFeed`, `OrderUpdate`, `PositionAck`, `PositionUpdate`, `ConnectAck`, `HeartbeatAck`, `UnsubscribeAck`,
 `UnknownMessage` (the union of those a callback or iterator receives is `InboundStreamMessage`).
 
 A model field named after the API (`tradingsymbol`, `orderId`, `filledQuantity`) is the API key in
@@ -224,10 +231,13 @@ The tree and the fields are in [Errors](errors.md).
 
 - The Greeks are model estimates, not exchange values ([Option Greeks](greeks.md)).
 - `OptionChainSnapshot` is a class: spreading it or `structuredClone` loses `pcr()` and `maxPain()`.
+- A live option chain created without `strike`, whose underlying key is already held but not yet
+  acknowledged, can centre on an older cached price ([Option analytics](analytics.md#live-option-chain-streamoptionchain)).
 - `tradesmart/testing` is ESM-only and binds one loopback port at import ([Testing](testing.md)).
 - The script master's column layout is not documented by TradeSmart; rows are plain objects.
 - `PlaceMultiOrder` and the iceberg orders have no typed method (use `request()`).
-- Parsing a script master runs on the main thread.
+- A script master is unpacked asynchronously (large members in a worker thread, inline where a worker cannot run) and
+  parsed in slices of 10,000 rows, again on every `instruments()` call ([Instruments](instruments.md#script-master)).
 - `maxKeepaliveConnections` does not change how many idle connections undici keeps.
 - One stream class: one iterator at a time ([Streaming](stream.md#limits-of-the-single-class)).
 - Node 22.19 or newer; ESM-only (load from CommonJS with `require("tradesmart")`).

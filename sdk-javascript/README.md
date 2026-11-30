@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.1.2/sdk-javascript/docs/assets/tradesmart-logo-dark.svg">
-    <img src="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.1.2/sdk-javascript/docs/assets/tradesmart-logo.svg" alt="TradeSmart" width="240">
+    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.2.0/sdk-javascript/docs/assets/tradesmart-logo-dark.svg">
+    <img src="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.2.0/sdk-javascript/docs/assets/tradesmart-logo.svg" alt="TradeSmart" width="240">
   </picture>
 </p>
 
@@ -11,7 +11,7 @@ TradeSmart's official SDK for the [TradeSmart API V2](https://apidocs.tradesmart
 Node.js. Log in once a day, read your account, find instruments, place and manage orders, and stream
 live prices and order updates, from TypeScript or plain JavaScript.
 
-> **Version 2.1.2. TradeSmart SDK behaviour 2.0 — full.** Everything the behaviour
+> **Version 2.2.0. TradeSmart SDK behaviour 2.0 — full.** Everything the behaviour
 > contract requires and recommends is implemented: option Greeks and analytics, the login command
 > and an offline broker for tests. Trading involves real money: read the
 > [Orders guide](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/orders.md)
@@ -102,7 +102,7 @@ API access, install, login, and a first order placed, checked, modified and canc
 | [Streaming](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/stream.md)                        | Live prices and order updates                                                                                  |
 | [Instruments and market data](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/instruments.md) | Search, script master, quotes, candles, option chains                                                          |
 | [Option Greeks](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/greeks.md)                    | Implied volatility and Greeks, the pure functions, status, units                                               |
-| [Option analytics](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/analytics.md)              | Chain snapshot, put-call ratio, max pain, buildup                                                              |
+| [Option analytics](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/analytics.md)              | Live option chain on the stream (no REST calls), chain snapshot, put-call ratio, max pain, buildup             |
 | [The login command](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/login.md)                 | `npx tradesmart login`, saved keys, Docker                                                                     |
 | [Errors](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/errors.md)                           | The error tree and troubleshooting                                                                             |
 | [Configuration](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/configuration.md)             | Settings, environment variables, rate limits, retries                                                          |

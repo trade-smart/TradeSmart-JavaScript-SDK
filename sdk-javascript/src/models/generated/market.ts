@@ -97,6 +97,10 @@ export interface Quote {
   readonly uc: Decimal | null;
   /** Wire key `lc`. */
   readonly lc: Decimal | null;
+  /** Wire key `ulpp`. */
+  readonly ulpp: Decimal | null;
+  /** Wire key `llpp`. */
+  readonly llpp: Decimal | null;
   /** Wire key `wk52_h`. */
   readonly wk52H: Decimal | null;
   /** Wire key `wk52_l`. */
@@ -245,6 +249,8 @@ export const QuoteSpec: ModelSpec = {
     { name: "lastPrice", wire: "lp", type: T.Price },
     { name: "uc", wire: "uc", type: T.Price },
     { name: "lc", wire: "lc", type: T.Price },
+    { name: "ulpp", wire: "ulpp", type: T.Price },
+    { name: "llpp", wire: "llpp", type: T.Price },
     { name: "wk52H", wire: "wk52_h", type: T.Price },
     { name: "wk52L", wire: "wk52_l", type: T.Price },
     { name: "openInterest", wire: "oi", type: T.Price },

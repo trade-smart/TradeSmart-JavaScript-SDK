@@ -3,24 +3,40 @@
 // reads, authenticates, reconnects and keeps snapshots; delivery to user code runs in its own
 // dispatch loop (delivery.ts) so a slow callback never delays reading, heartbeats or reconnects.
 import { inspect } from "node:util";
+import type { Dispatcher } from "undici";
 import { AccessToken } from "../auth.js";
 import type { TradeSmart } from "../client.js";
 import { ClientConfig, type ClientConfigInit } from "../config.js";
+import type { Exchange } from "../enums.js";
 import { resolveFromEnv } from "../env.js";
 import { ConfigurationError, RequestTimeoutError, TradeSmartError } from "../errors.js";
+import { getContractIndex, type ContractIndex } from "../instruments/cache.js";
+import { createInstrumentsContext, type InstrumentsContext } from "../instruments/download.js";
 import { callContext } from "../lib/call.js";
+import { seriesContracts } from "../lib/chain-window.js";
 import { JsonNumber } from "../lib/json.js";
 import { makeLog } from "../lib/log.js";
 import { systemClock, type Clock } from "../lib/ratelimit.js";
-import { StreamConnection, type StreamSink } from "./connection.js";
+import type { OpenEnum } from "../models/base.js";
+import { HttpTransport } from "../transport/http.js";
+import { StreamConnection, type ChainFeed, type StreamSink } from "./connection.js";
 import {
   Delivery,
   insideCallbackOf,
   type InboundStreamMessage,
   type StreamCallbacks,
 } from "./delivery.js";
-import type { InstrumentKey, InstrumentsArg } from "./protocol.js";
-import { StreamState } from "./state.js";
+import {
+  abandonLiveOptionChain,
+  checkChainArguments,
+  createLiveOptionChain,
+  startLiveOptionChain,
+  type LiveOptionChain,
+  type ChainHost,
+  type OptionChainOptions,
+} from "./live-chain.js";
+import type { InstrumentKey, InstrumentsArg, ParsedMessage } from "./protocol.js";
+import { StreamState, type SubscriptionRegistry } from "./state.js";
 
 export type {
   InboundStreamMessage,
@@ -29,7 +45,40 @@ export type {
   StreamEventCallback,
 } from "./delivery.js";
 export type { InstrumentKey, InstrumentsArg } from "./protocol.js";
+export type { LiveOptionChain, OnUpdate, OptionChainOptions } from "./live-chain.js";
 export { StreamState };
+
+/**
+ * Internal (the offline broker and tests): a stream's holder calls and seams. Not public API.
+ * `chainClock` and `scriptMasterDispatcher` may be replaced; the dispatcher only before the
+ * first script-master read.
+ */
+export interface StreamHooks {
+  readonly registry: SubscriptionRegistry;
+  readonly feeds: Map<object, ChainFeed>;
+  readonly chains: ReadonlySet<LiveOptionChain>;
+  chainAcquire(holder: object, keys: readonly string[]): void;
+  chainRelease(holder: object, keys: Iterable<string>): void;
+  /** Sees every parsed inbound message first; `false` drops it. */
+  tap: ((parsed: ParsedMessage) => unknown) | null;
+  /** The live chains' cooldown and close-timeout clock (default: the stream's clock). */
+  chainClock: Clock;
+  /** The dispatcher of the stream's script-master downloads (default: its own pool). */
+  scriptMasterDispatcher: Dispatcher | undefined;
+  /** The script-master transport, once created (null before and after the stream ends). */
+  readonly scriptMasterTransport: HttpTransport | null;
+  /** Called with the script-master file after each download, before it is read. */
+  scriptMasterAfterDownload: ((file: string) => void | Promise<void>) | undefined;
+}
+
+const hooksOf = new WeakMap<TradeSmartStream, StreamHooks>();
+
+/** Internal: the hooks of `stream`. */
+export function streamHooks(stream: TradeSmartStream): StreamHooks {
+  const hooks = hooksOf.get(stream);
+  if (hooks === undefined) throw new TypeError("not a TradeSmartStream");
+  return hooks;
+}
 
 /** Options of `new TradeSmartStream(clientId, accessToken, options)`. */
 export interface StreamOptions extends StreamCallbacks {
@@ -110,12 +159,25 @@ export class TradeSmartStream {
   #settleClosed: (value: Error | null) => void = () => undefined;
   #connectCalled = false;
   #afterClose: Promise<void> | null = null;
+  /** `close()` was called: no new live chain. */
+  #userClosed = false;
+  readonly #now: () => Date;
+  readonly #chains = new Set<LiveOptionChain>();
+  readonly #chainHost: ChainHost;
+  #chainClock: Clock;
+  #scriptMasterDispatcher: Dispatcher | undefined = undefined;
+  #scriptMaster: { transport: HttpTransport; ctx: InstrumentsContext } | null = null;
+  /** The closing of the script-master pool, once begun (every caller waits for the same one). */
+  #scriptMasterClosing: Promise<void> | null = null;
+  #scriptMasterAfterDownload: ((file: string) => void | Promise<void>) | undefined = undefined;
 
   constructor(clientId: string, accessToken: string | AccessToken, options: StreamOptions = {}) {
     this.clientId = clientId;
     this.config = toConfig(options.config);
     const internals = (options as { [STREAM_INTERNALS]?: StreamInternals })[STREAM_INTERNALS] ?? {};
     this.#clock = internals.clock ?? systemClock;
+    this.#chainClock = this.#clock;
+    this.#now = internals.now ?? ((): Date => new Date());
     this.#closed = new Promise<Error | null>((resolve) => {
       this.#settleClosed = resolve;
     });
@@ -130,6 +192,14 @@ export class TradeSmartStream {
         delivery.stateChange(state);
       },
       closed: (error) => {
+        // A stream that ended drops its chains (no u needed) and its script-master pool.
+        void this.#dropChains();
+        void this.#closeScriptMaster().catch((closeError: unknown) => {
+          log.error("stream script-master pool close failed", {
+            logger: "tradesmart.stream",
+            error: closeError instanceof Error ? closeError.name : typeof closeError,
+          });
+        });
         delivery.ended(error);
         // A terminal error: `closed` resolves once its messages and `onError` were delivered.
         if (error !== null) {
@@ -147,6 +217,90 @@ export class TradeSmartStream {
       clock: this.#clock,
       ...(internals.random === undefined ? {} : { random: internals.random }),
       ...(internals.now === undefined ? {} : { now: internals.now }),
+    });
+    const connection = this.#connection;
+    const registry = connection.registry;
+    this.#chainHost = {
+      log,
+      reportError: (error, name) => {
+        delivery.callbackError(error, name);
+      },
+      acquire: (holder, keys) => {
+        connection.chainAcquire(holder, keys);
+      },
+      release: (holder, keys) => {
+        connection.chainRelease(holder, keys);
+      },
+      drop: (holder) => {
+        connection.chainDrop(holder);
+      },
+      heldBy: (holder) => registry.heldBy(holder),
+      isHeld: (key) => registry.clientHolds(key) || registry.chainHolders.has(key),
+      snapshot: (key) => connection.snapshot(key),
+      contractIndex: (exchange) => this.#contractIndex(exchange),
+      now: () => this.#now(),
+      clock: () => this.#chainClock,
+      register: (chain, feed) => {
+        this.#chains.add(chain);
+        connection.chainFeeds.set(chain, feed);
+      },
+      unregister: (chain) => {
+        this.#chains.delete(chain);
+        connection.chainFeeds.delete(chain);
+      },
+    };
+    const getClock = (): Clock => this.#chainClock;
+    const setClock = (clock: Clock): void => {
+      this.#chainClock = clock;
+    };
+    const getDispatcher = (): Dispatcher | undefined => this.#scriptMasterDispatcher;
+    const setDispatcher = (dispatcher: Dispatcher | undefined): void => {
+      this.#scriptMasterDispatcher = dispatcher;
+    };
+    const transport = (): HttpTransport | null => this.#scriptMaster?.transport ?? null;
+    const getAfterDownload = (): ((file: string) => void | Promise<void>) | undefined =>
+      this.#scriptMasterAfterDownload;
+    const setAfterDownload = (hook: ((file: string) => void | Promise<void>) | undefined): void => {
+      this.#scriptMasterAfterDownload = hook;
+    };
+    const chains = this.#chains;
+    hooksOf.set(this, {
+      registry,
+      feeds: connection.chainFeeds,
+      chains,
+      chainAcquire: (holder, keys) => {
+        connection.chainAcquire(holder, keys);
+      },
+      chainRelease: (holder, keys) => {
+        connection.chainRelease(holder, keys);
+      },
+      get tap() {
+        return connection.tap;
+      },
+      set tap(tap) {
+        connection.tap = tap;
+      },
+      get chainClock() {
+        return getClock();
+      },
+      set chainClock(clock) {
+        setClock(clock);
+      },
+      get scriptMasterDispatcher() {
+        return getDispatcher();
+      },
+      set scriptMasterDispatcher(dispatcher) {
+        setDispatcher(dispatcher);
+      },
+      get scriptMasterTransport() {
+        return transport();
+      },
+      get scriptMasterAfterDownload() {
+        return getAfterDownload();
+      },
+      set scriptMasterAfterDownload(hook) {
+        setAfterDownload(hook);
+      },
     });
   }
 
@@ -269,8 +423,13 @@ export class TradeSmartStream {
    * started), it returns without waiting for the callbacks (it would wait for itself).
    */
   async close(): Promise<void> {
+    this.#userClosed = true;
+    // Live chains are dropped at once, without sending u (the socket is closing anyway).
+    const chains = this.#dropChains();
     this.#delivery.stop();
     await this.#connection.close();
+    await this.#closeScriptMaster();
+    await chains; // their async onUpdate calls get at most CLOSE_TIMEOUT
     this.#afterClose ??= this.#delivery.afterClose().then(() => {
       this.#settleClosed(this.#connection.terminalError);
     });
@@ -320,6 +479,112 @@ export class TradeSmartStream {
 
   unsubscribePositions(): Promise<void> {
     return this.#connection.unsubscribePositions();
+  }
+
+  // --- live option chain (§9.9) ------------------------------------------------------------------
+
+  /**
+   * Watch one option series live: a chain fed by touchline ticks, with no REST calls.
+   *
+   * The contracts come from the script master of `exchange` (`NFO`, `BFO`, `MCX`, `CDS`, `BCD`):
+   * the option rows whose `Symbol` is `symbol` as filed (`NIFTY`, `BANKNIFTY`; on BFO the SENSEX
+   * options are `BSXOPT`) and whose expiry is `options.expiry` (a `Date`, read by its IST
+   * calendar day; default: the nearest one not yet past its close). The window is `count` (1 to
+   * 50, default 25) listed strikes at or below the centre and `count` above it, each with CE and
+   * PE. The centre is `strike`, or without one the `underlying`'s price (an instrument key such
+   * as `"NSE|26000"`): its known price when the client or another chain already holds the
+   * underlying (the first window is then in place when this resolves), else the price of its
+   * first acknowledgement or tick; until then the chain is empty. `autoRecenter` follows the
+   * underlying (2 listed strikes away, at most once per 5 s). A chain created with `underlying`
+   * holds that key until it is closed.
+   *
+   * Rejects with `RangeError` for bad arguments (before anything is downloaded) or when no
+   * contract matches (before anything is subscribed), `TypeError` for an `onUpdate` that is not a
+   * function, the script-master download error, `SubscriptionLimitError` (nothing subscribed)
+   * over the 1000-subscription limit, and `TradeSmartError` once the stream is closed (or
+   * `close()` was called). `onUpdate` runs in the receive path; its throws and rejections, and a
+   * first window or automatic recentre refused by the limit (the chain keeps its old window), are
+   * logged and passed to `onError`. Closing the stream closes its chains.
+   */
+  async optionChain(
+    exchange: OpenEnum<Exchange>,
+    symbol: string,
+    options: OptionChainOptions = {},
+  ): Promise<LiveOptionChain> {
+    const args = checkChainArguments(exchange, symbol, options);
+    let index: ContractIndex;
+    try {
+      index = await this.#contractIndex(args.exchange);
+    } catch (error) {
+      this.#ensureChainsAllowed(); // closed meanwhile: that is the error to report
+      throw error;
+    }
+    this.#ensureChainsAllowed();
+    const { expiry, contracts } = seriesContracts(
+      index,
+      args.exchange,
+      args.symbol,
+      args.expiry,
+      this.#now(),
+    );
+    const chain = createLiveOptionChain(this.#chainHost, {
+      exchange: args.exchange,
+      symbol: args.symbol,
+      expiry,
+      contracts,
+      count: args.count,
+      underlying: args.underlying,
+      autoRecenter: args.autoRecenter,
+      onUpdate: args.onUpdate,
+    });
+    await startLiveOptionChain(chain, args.strike);
+    return chain;
+  }
+
+  #ensureChainsAllowed(): void {
+    if (this.#userClosed || this.state === StreamState.CLOSED) {
+      throw new TradeSmartError("stream is closed; create a new stream");
+    }
+  }
+
+  /**
+   * The script master of `exchange` through the shared download, refresh and cache (§8), with the
+   * stream's own HTTP pool (created on first use, closed with the stream) and the same
+   * instruments folder as a client.
+   */
+  #contractIndex(exchange: string): Promise<ContractIndex> {
+    this.#ensureChainsAllowed();
+    if (this.#scriptMaster === null) {
+      const transport = new HttpTransport(this.config, this.#scriptMasterDispatcher);
+      const ctx: InstrumentsContext = {
+        ...createInstrumentsContext(
+          this.config,
+          transport,
+          makeLog(this.config.logger, "tradesmart.instruments"),
+          () => this.#userClosed || this.state === StreamState.CLOSED || transport.isClosed(),
+        ),
+        now: this.#now,
+        afterDownload: async (file: string): Promise<void> => {
+          await this.#scriptMasterAfterDownload?.(file);
+        },
+      };
+      this.#scriptMaster = { transport, ctx };
+    }
+    return getContractIndex(this.#scriptMaster.ctx, exchange);
+  }
+
+  /** Drop every live chain without sending `u`; resolves once their callbacks settled (bounded). */
+  #dropChains(): Promise<void> {
+    const chains = [...this.#chains];
+    return Promise.all(chains.map((chain) => abandonLiveOptionChain(chain))).then(() => undefined);
+  }
+
+  /** Close the script-master pool; every caller gets the same closing (settled once it is closed). */
+  #closeScriptMaster(): Promise<void> {
+    const scriptMaster = this.#scriptMaster;
+    this.#scriptMaster = null;
+    if (scriptMaster !== null) this.#scriptMasterClosing = scriptMaster.transport.close();
+    return this.#scriptMasterClosing ?? Promise.resolve();
   }
 
   toString(): string {

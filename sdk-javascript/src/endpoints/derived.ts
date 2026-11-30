@@ -281,7 +281,8 @@ export async function optionGreeks(
   };
 }
 
-class ChainSnapshot implements OptionChainSnapshot {
+/** An `OptionChainSnapshot` (frozen); the live chain builds its snapshots with it too. */
+export class ChainSnapshot implements OptionChainSnapshot {
   constructor(
     readonly exchange: string,
     readonly tradingsymbol: string,
@@ -375,6 +376,10 @@ export async function optionChainSnapshot(
       openInterest: quote.openInterest,
       volume: quote.volume,
       close: quote.close,
+      bid: null,
+      ask: null,
+      previousOpenInterest: null,
+      updatedAt: null,
     });
   });
   rows.sort((a, b) => {

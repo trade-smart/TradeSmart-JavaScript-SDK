@@ -43,6 +43,8 @@ interface RecordField {
   name: string;
   type: string;
   nullable: boolean;
+  /** Present (always null) when the field may be left out: it defaults to null. */
+  default?: null;
 }
 
 interface RecordSpec {
@@ -348,8 +350,16 @@ function renderRecord(record: RecordSpec, file: string, ctx: Context, imports: I
   );
   const members: string[] = [];
   for (const field of record.fields) {
-    const ts = recordFieldType(field.type, file, ctx, imports, `${record.name}.${field.name}`);
-    members.push(`readonly ${camelCase(field.name)}: ${ts}${field.nullable ? " | null" : ""};`);
+    const where = `${record.name}.${field.name}`;
+    const ts = recordFieldType(field.type, file, ctx, imports, where);
+    // A field with a null default may be left out of a hand-built record (Python's `= None`).
+    const optional = Object.hasOwn(field, "default");
+    if (optional && (field.default !== null || !field.nullable)) {
+      fail(`${where}: a record field default must be null, on a nullable field`);
+    }
+    members.push(
+      `readonly ${camelCase(field.name)}${optional ? "?" : ""}: ${ts}${field.nullable ? " | null" : ""};`,
+    );
   }
   return [doc(record.description), `export interface ${record.name} {`, ...members, "}"].join("\n");
 }

@@ -360,6 +360,10 @@ export interface DepthAck {
   readonly lc: Decimal | null;
   /** Wire key `uc`. */
   readonly uc: Decimal | null;
+  /** Wire key `ue`. */
+  readonly ue: Decimal | null;
+  /** Wire key `le`. */
+  readonly le: Decimal | null;
   /** Wire key `52h`. */
   readonly high52w: Decimal | null;
   /** Wire key `52l`. */
@@ -431,6 +435,8 @@ export const DepthAckSpec: ModelSpec = {
     { name: "so5", wire: "so5", type: T.Quantity },
     { name: "lc", wire: "lc", type: T.StreamPrice },
     { name: "uc", wire: "uc", type: T.StreamPrice },
+    { name: "ue", wire: "ue", type: T.StreamPrice },
+    { name: "le", wire: "le", type: T.StreamPrice },
     { name: "high52w", wire: "52h", type: T.StreamPrice },
     { name: "low52w", wire: "52l", type: T.StreamPrice },
   ],
@@ -557,6 +563,10 @@ export interface DepthFeed {
   readonly lc: Decimal | null;
   /** Wire key `uc`. */
   readonly uc: Decimal | null;
+  /** Wire key `ue`. */
+  readonly ue: Decimal | null;
+  /** Wire key `le`. */
+  readonly le: Decimal | null;
   /** Wire key `52h`. */
   readonly high52w: Decimal | null;
   /** Wire key `52l`. */
@@ -628,6 +638,8 @@ export const DepthFeedSpec: ModelSpec = {
     { name: "so5", wire: "so5", type: T.Quantity },
     { name: "lc", wire: "lc", type: T.StreamPrice },
     { name: "uc", wire: "uc", type: T.StreamPrice },
+    { name: "ue", wire: "ue", type: T.StreamPrice },
+    { name: "le", wire: "le", type: T.StreamPrice },
     { name: "high52w", wire: "52h", type: T.StreamPrice },
     { name: "low52w", wire: "52l", type: T.StreamPrice },
   ],

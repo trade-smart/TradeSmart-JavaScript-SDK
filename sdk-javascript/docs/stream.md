@@ -146,7 +146,7 @@ await client.close();
 | Message                            | Delivered for                                      | Useful fields                                                                                                   |
 | ---------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `TouchlineAck` / `TouchlineFeed`   | touchline subscribe / update                       | `exchange`, `token`, `lastPrice`, `percentChange`, `volume`, `open`, `high`, `low`, `close`, `bp1`, `sp1`       |
-| `DepthAck` / `DepthFeed`           | depth subscribe / update                           | five levels `bp1`..`bp5`, `bq1`..`bq5`, `sp1`..`sp5`, `sq1`..`sq5`                                              |
+| `DepthAck` / `DepthFeed`           | depth subscribe / update                           | five levels `bp1`..`bp5`, `bq1`..`bq5`, `sp1`..`sp5`, `sq1`..`sq5`, `ue`/`le` (LPP band, F&O only)              |
 | `OrderUpdate`                      | every order event                                  | `orderId`, `status`, `reporttype`, `price`, `quantity`, `filledQuantity`, `averagePrice`, `rejectReason`, `tag` |
 | `PositionAck` / `PositionUpdate`   | position subscribe / update                        | `netQuantity`, `realizedPnl`, `product`, buy and sell averages                                                  |
 | `UnsubscribeAck`, `UnknownMessage` | unsubscribes; anything unreadable (`raw` keeps it) |                                                                                                                 |
@@ -192,3 +192,40 @@ await stream.close();
 `connect()` waits at most `(2 x wsAuthTimeout + 5)` seconds by default (`{ timeoutMs }` changes it)
 and rejects with `RequestTimeoutError`; it can be called once per stream. A stream is single-use:
 after `close()` build a new one. Settings are in [Configuration](configuration.md).
+
+A WebSocket message above 1 MiB closes the socket (code 1009); the stream treats it as a lost
+connection and reconnects ([limits](reference.md#limits)).
+
+## Live option chains on the stream
+
+`stream.optionChain(...)` opens a live option chain on the stream's own connection: its rows follow the
+touchline ticks of one option series, with no REST calls (the script-master download is its only HTTP
+traffic). What it shows and how to use it is in
+[Option analytics](analytics.md#live-option-chain-streamoptionchain); this section is how a chain
+shares the stream with your own subscriptions.
+
+- **Keys have holders.** Each touchline key is held by you (your `subscribeTouchline`) and/or by any
+  number of chains. TradeSmart is sent a subscribe only for a key no one held, and an unsubscribe only
+  when its last holder lets go. So your `unsubscribeTouchline` never cuts a key a chain still holds, and
+  closing a chain never cuts a key you (or another chain) still hold. Your `subscribeTouchline` still
+  sends every key you give, held or not, so you get a fresh acknowledgement as before.
+- **Tick routing.** A chain's keys never reach your handlers (`onTouchline`, `onMessage`, `for await`)
+  unless you subscribed them yourself; their ticks feed the chains alone. Keys you hold reach you as
+  before, and so do late ticks for keys no one holds any more. `stream.snapshot(key)` has the latest
+  values of every key, whoever holds it. The unsubscribe acknowledgement (`UnsubscribeAck`, `uk`) that a
+  chain's release causes is not a price message and still reaches your handlers.
+- **One limit.** The 1,000-subscription limit counts every key once, however many holders it has. A
+  chain holds 4 × `count` keys (at most 200) plus its underlying; the same contract in two chains, or in
+  a chain and your own subscriptions, counts once.
+- **Refusals.** Opening a chain or calling `recenter()` over the limit rejects with
+  `SubscriptionLimitError` and changes nothing. A window change the chain makes on its own (the first
+  window of a chain without `strike`, an automatic recentre) is never thrown into the stream: the chain
+  keeps its old window, a warning is logged on the `tradesmart.stream` logger and the
+  `SubscriptionLimitError` is passed to `onError`.
+- **Chain errors.** A chain's `onUpdate` runs in the receive path; a throw or rejection from it is
+  logged and passed to `onError` like any other callback's error (a throwing `onError` is only logged).
+  While one such error still waits for `onError`, later ones are only logged.
+- **Reconnects.** After a reconnect every held key is subscribed again once, chains' keys included;
+  rows keep their last values until the new acknowledgements arrive.
+- **Close.** Closing a chain releases its keys. Closing the stream drops its chains at once without
+  sending unsubscribes (the connection is closing anyway).

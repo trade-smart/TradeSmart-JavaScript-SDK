@@ -70,7 +70,7 @@ type Control =
   | { readonly type: "connect" }
   | { readonly type: "reconnect" }
   | { readonly type: "disconnect" }
-  | { readonly type: "error"; readonly error: Error };
+  | { readonly type: "error"; readonly error: Error; readonly perTick?: true };
 
 /** Marks code running inside a callback of a stream, including the async work it starts. */
 const callbackOwner = new AsyncLocalStorage<object>();
@@ -121,6 +121,8 @@ export class Delivery {
   readonly #messageConsumer: boolean;
   /** Running async `onStateChange` calls (each settles, never rejects). */
   readonly #stateTasks = new Set<Promise<void>>();
+  /** An `onUpdate` error from `callbackError` is queued and not yet passed to `onError`. */
+  #updateErrorWaiting = false;
   /** Resolves when the dispatch loop has ended (or was abandoned at close). */
   readonly loopDone: Promise<void>;
   #iterating = false;
@@ -180,6 +182,33 @@ export class Delivery {
       this.#wasConnected = false; // one onDisconnect per disconnection
       this.#queue({ type: "disconnect" }, this.#callbacks.onDisconnect);
     }
+  }
+
+  /**
+   * An error raised outside the ordered callbacks (a live chain's `onUpdate`, a refusal by the
+   * subscription limit in the receive path; already logged): passed to `onError` in the dispatch
+   * loop, in order with the messages, like a throwing callback's error (an `onError` that throws
+   * is only logged). Dropped once the loop has ended or was given up at close. An `onUpdate`
+   * error is also dropped while an earlier one still waits for `onError`: each entry is a barrier
+   * the backlog cannot merge across (§9.7), so one per tick would let a slow consumer's backlog
+   * grow without bound. Other errors (limit refusals, at most one per 5 s cooldown) always queue.
+   */
+  callbackError(error: unknown, name: string): void {
+    if (this.#buffer.ended || this.#abandoned) return;
+    if (this.#callbacks.onError === undefined) return;
+    const perTick = name === "onUpdate";
+    if (perTick) {
+      if (this.#updateErrorWaiting) return;
+      this.#updateErrorWaiting = true;
+    }
+    this.#queue(
+      {
+        type: "error",
+        error: asError(error, name),
+        ...(perTick ? { perTick: true as const } : {}),
+      },
+      this.#callbacks.onError,
+    );
   }
 
   /** The connection ended: `error` is its terminal error, null after close() or a failed connect. */
@@ -364,6 +393,7 @@ export class Delivery {
         await this.#call("onDisconnect", cb.onDisconnect, undefined);
         return;
       case "error":
+        if (control.perTick === true) this.#updateErrorWaiting = false;
         await this.#call("onError", cb.onError, control.error);
         return;
     }

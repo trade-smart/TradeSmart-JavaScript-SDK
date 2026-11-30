@@ -64,9 +64,16 @@ try {
   path.
 - A cached file that is not valid UTF-8 text or CSV (for example a damaged download) rejects with
   `ResponseParseError`; delete it and call again.
-- **Parsing runs on the main thread.** A large file blocks the event loop briefly, and the rows are
-  parsed again on every `instruments()` call. Keep the array if you need it repeatedly, and build your
-  symbol-to-token map once a day before the market opens, not inside your trading loop.
+- **Unpacking and parsing no longer hold the event loop for long.** The zip is unpacked
+  asynchronously (large members in a worker thread), and `instruments()` parses the file in slices of
+  10,000 rows. Where a worker thread cannot run (for example under Node's permission model without
+  `--allow-worker`), the file is unpacked inline, which blocks the event loop while it runs, as in
+  2.1.1. The rows are still parsed again on every `instruments()` call: keep the array if you need it
+  repeatedly, and build your symbol-to-token map once a day before the market opens, not inside your
+  trading loop.
+- **Size limits**: a download above 256 MiB, or a zip whose file declares more than 512 MiB
+  unpacked, is a `ResponseParseError` and nothing is written; the download has a 5-minute deadline
+  ([limits](reference.md#limits)).
 - An unknown exchange is a `RangeError`.
 
 ## Quotes and security information
@@ -88,6 +95,9 @@ try {
 `quote()` returns the touchline and five levels of depth; every price is a `Decimal` and a value
 TradeSmart did not send is `null`. `securityInfo()` adds limits, margins and the freeze quantity
 (`frzqty`). The quote calls are limited to 100 per second and 1,000 per minute by the SDK.
+
+The quote's `ulpp`/`llpp` are the upper/lower LPP (limit price protection) band. F&O contracts only (equities send
+neither); not in the API docs (observed live 2026-11-28).
 
 ## Candles
 
@@ -143,8 +153,21 @@ try {
 }
 ```
 
-`count` (at least 1) strikes either side of `strikePrice`, calls and puts, in the order TradeSmart
-sends them. `strikePrice` is a price input: a string, a `Decimal` or a finite number.
+`count` strikes either side of `strikePrice`, calls and puts, in the order TradeSmart sends them.
+`strikePrice` is a price input: a string, a `Decimal` or a finite number. `count` is a whole number
+from 1 to 50: anything else rejects with `RequestValidationError` and nothing is sent (before
+2.2.0, a larger `count` was sent to the server).
+
+`GetOptionChain` is limited to **5 calls per second and 60 per minute** per client, a fixed limit set
+by TradeSmart to protect the service (not a `ClientConfig` setting; it cannot be raised or turned off).
+It follows `rateLimitMode`: `"wait"` (the default) waits until a call is allowed, `"raise"` rejects at
+once with `RateLimitError` and the message `client-side rate limit for option_chain (5 per second)` or
+`(60 per minute)`. It counts `optionChainSnapshot()`'s chain lookup and calls made through
+`request("GetOptionChain", ...)` too.
+
+To **watch** a chain, do not call `optionChain()` or `optionChainSnapshot()` in a loop: open a
+[live option chain](analytics.md#live-option-chain-streamoptionchain) on the stream, which makes no
+REST call at all.
 
 ## Account and portfolio reads
 

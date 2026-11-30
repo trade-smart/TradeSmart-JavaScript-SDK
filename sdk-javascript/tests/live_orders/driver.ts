@@ -6,8 +6,10 @@
 // What this file never does: hold or re-implement a gate (the harness decides whether an order
 // may be sent), send a call the harness did not ask for, send two calls for one request, retry,
 // batch, or look an order up after an ambiguous reply. One request is exactly one SDK call.
-// It refuses to start without the harness's per-run nonce and both order opt-ins, before any
-// client exists. Static imports are Node built-ins and `decimal.js` (loaded before the checks run:
+// It refuses to start without the harness's per-run nonce and both order opt-ins, or with a
+// `TRADESMART_LIVE_DRIVER_ORDER_RATE` that is not a plain integer 10 to 600, before any client
+// exists; that variable (set by the harness only with the mock-only rate switch on) becomes the
+// client's `orderRateLimitPerMinute`. Static imports are Node built-ins and `decimal.js` (loaded before the checks run:
 // it makes no call and holds no state); the built SDK (`../../dist/index.js`) is imported
 // dynamically, only after the start-up checks pass. Run it with Node's native type stripping
 // (`node driver.ts`): only erasable TypeScript syntax is used. It writes no token, secret key,
@@ -23,6 +25,9 @@ import type { ClientConfigInit, SlicedOrderResult, TradeSmart } from "../../src/
 
 export const PROTOCOL = 2;
 export const NONCE_ENV = "TRADESMART_LIVE_DRIVER_RUN";
+// The run's per-minute order limit, set by the harness only when the owner's mock-only rate switch
+// is on (live-driver.md, "Order rate"): a plain integer 10 to 600, else the driver refuses to start.
+export const ORDER_RATE_ENV = "TRADESMART_LIVE_DRIVER_ORDER_RATE";
 export const SDK_NAME = "javascript";
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -769,7 +774,31 @@ export function startRefusal(env: Env): string | null {
   for (const name of ["TRADESMART_LIVE_TESTS", "TRADESMART_LIVE_ORDER_TESTS"]) {
     if (env[name] !== "1") return `refusing to start: ${name} must be 1 (both order opt-ins)`;
   }
+  if (env[ORDER_RATE_ENV] !== undefined && orderRate(env) === null) {
+    return (
+      `refusing to start: ${ORDER_RATE_ENV} must be a plain integer ${ORDER_RATE_RANGE} ` +
+      "(the harness sets it only with the mock-only rate switch on)"
+    );
+  }
   return null;
+}
+
+// The SDKs require the per-minute limit to be at least the per-second one (10): 1 to 9 refuse.
+const MIN_ORDER_RATE = 10;
+const MAX_ORDER_RATE = 600;
+const ORDER_RATE_RANGE = `from ${String(MIN_ORDER_RATE)} to ${String(MAX_ORDER_RATE)}`;
+const ORDER_RATE = /^[1-9][0-9]{0,2}$/;
+
+/**
+ * The harness's per-minute order limit (`ORDER_RATE_ENV`): a plain integer 10 to 600 (ASCII digits,
+ * no sign, no leading zero, nothing around it), `undefined` when unset, `null` for anything else.
+ */
+function orderRate(env: Env): number | null | undefined {
+  const text = env[ORDER_RATE_ENV];
+  if (text === undefined) return undefined;
+  if (!ORDER_RATE.test(text)) return null;
+  const rate = Number(text);
+  return rate >= MIN_ORDER_RATE && rate <= MAX_ORDER_RATE ? rate : null;
 }
 
 export interface Built {
@@ -890,16 +919,22 @@ export function planEnvironment(env: Env, store: TokenStore): EnvironmentPlan {
         "(use lower-case letters, digits and hyphens only)",
     );
   }
+  const rate = orderRate(env);
+  if (rate === null) {
+    throw new EnvironmentRefusal(`${ORDER_RATE_ENV} must be a plain integer ${ORDER_RATE_RANGE}`);
+  }
+  // Only the harness sets it (the owner's mock-only rate switch); unset, the SDK default stands.
+  const limits: ClientConfigInit = rate === undefined ? {} : { orderRateLimitPerMinute: rate };
   const planned: Record<string, string | undefined> = { ...env };
   if (name === PRODUCTION) {
     const base = value(env, "TRADESMART_BASE_URL");
-    return { name, config: base === "" ? {} : { baseUrl: base }, env: planned };
+    return { name, config: { ...(base === "" ? {} : { baseUrl: base }), ...limits }, env: planned };
   }
   const missing = URL_VARIABLES.filter(([variable]) => value(env, variable) === "").map(([v]) => v);
   if (missing.length > 0) {
     throw new EnvironmentRefusal(`TRADESMART_ENV=${name} needs: ${missing.join(", ")}`);
   }
-  const config: ClientConfigInit = {};
+  const config: ClientConfigInit = { ...limits };
   for (const [variable, key] of URL_VARIABLES) {
     (config as Record<string, unknown>)[key] = value(env, variable);
   }

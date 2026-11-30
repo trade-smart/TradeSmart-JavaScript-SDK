@@ -6,8 +6,8 @@ log in, make a first call, find an instrument, and place, check, modify and canc
 Trading involves real money. Every code block that places, modifies or cancels an order changes
 your real account: run those only on a test account, or with prices far from the market as shown
 here. Blocks that only read are marked "read-only". Every `ts` block on this page is complete: copy
-it into a `.ts` file next to your project and run it (Node 22.18 or newer runs `.ts` files
-directly with `node file.ts`; older Node 22 releases need a TypeScript runner such as `tsx`).
+it into a `.ts` file next to your project and run it (Node 22.19 or newer, the SDK's floor, runs
+`.ts` files directly with `node file.ts`).
 
 ## 1. Get API access
 
@@ -50,7 +50,7 @@ The SDK has four runtime dependencies (`decimal.js`, `undici`, `ws`, `fflate`). 
 ```ts
 import { VERSION } from "tradesmart";
 
-console.log(VERSION); // 2.1.2
+console.log(VERSION); // 2.2.0
 ```
 
 ## 3. Log in once a day

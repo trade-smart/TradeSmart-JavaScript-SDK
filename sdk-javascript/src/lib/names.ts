@@ -1,7 +1,7 @@
 // `request()` endpoint-name canonicalisation and the per-name rules (sdk-behaviour.md §2.5, §4.2.1).
 import { ConfigurationError } from "../errors.js";
 
-export type RateGroup = "orders" | "quotes" | "tpseries";
+export type RateGroup = "orders" | "quotes" | "tpseries" | "option_chain";
 
 /** What the safety, rate-limit and response rules know about one endpoint name. */
 export interface EndpointInfo {
@@ -72,6 +72,7 @@ const RATE_GROUPS: Readonly<Record<string, RateGroup>> = Object.freeze({
   GetQuotes: "quotes",
   GetQuotesMultiple: "quotes",
   TPSeries: "tpseries",
+  GetOptionChain: "option_chain",
 });
 
 /** Documented spelling of every name the guards know, keyed in lower case. */

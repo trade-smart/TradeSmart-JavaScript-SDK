@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import { defineConfig } from "vitest/config";
 
 import { liveRunSettings } from "./tests/setup/live-mode.js";
@@ -6,7 +8,16 @@ import { liveRunSettings } from "./tests/setup/live-mode.js";
 // a time (like the Python SDK's `-n 0`), and a live run in watch mode is refused.
 const settings = liveRunSettings(process.env, process.argv);
 
+const src = (file: string): string => fileURLToPath(new URL(`./src/${file}`, import.meta.url));
+
 export default defineConfig({
+  // As tsconfig `paths`: a test that runs an example resolves its `tradesmart` imports to src/.
+  resolve: {
+    alias: [
+      { find: /^tradesmart$/, replacement: src("index.ts") },
+      { find: /^tradesmart\/(analytics|greeks|testing)$/, replacement: src("$1/index.ts") },
+    ],
+  },
   test: {
     include: settings.include,
     exclude: settings.exclude,

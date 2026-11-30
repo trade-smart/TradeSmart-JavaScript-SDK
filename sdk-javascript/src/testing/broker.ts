@@ -12,7 +12,7 @@ import type { ClientConfigInit } from "../config.js";
 import { ConfigurationError } from "../errors.js";
 import { Exchange } from "../enums.js";
 import type { Logger } from "../lib/log.js";
-import { TradeSmartStream, type StreamOptions } from "../stream/stream.js";
+import { TradeSmartStream, streamHooks, type StreamOptions } from "../stream/stream.js";
 import type { Drill } from "./drills.js";
 import { forget, own, watch, type Orphan } from "./lifecycle.js";
 import { OfflineDispatcher, offlineConfig } from "./rest.js";
@@ -139,6 +139,8 @@ export class OfflineBroker {
       ...callbacks,
       config: this.#config({}),
     });
+    // Its live option chains read the script master from this broker too.
+    streamHooks(stream).scriptMasterDispatcher = this.#dispatcher;
     this.#streams.add(new WeakRef(stream));
     return own(stream, this);
   }

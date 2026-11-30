@@ -59,6 +59,9 @@ connection (orders at most `connectTimeout`, then `RequestTimeoutError` with not
 
 To use your own HTTP stack (a proxy, custom TLS) pass an undici `Dispatcher` as the client's
 `httpDispatcher` option. It is used as is and never closed by the SDK; redirects are still refused.
+Since 2.1.2 it must return undici's streaming response body (the SDK reads it chunk by chunk to
+enforce the size cap): a dispatcher whose body offers only `arrayBuffer()` fails, a read with
+`NetworkError` and a write with `OrderStatusUnknownError`.
 
 ## Environment variables and the saved login
 
@@ -84,12 +87,13 @@ owned by another user or open to group or others is refused), so one login serve
 
 The SDK enforces these limits per client instance:
 
-| Calls                                                | Per second                                             | Per minute                                 |
-| ---------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------ |
-| `placeOrder` (and `PlaceMultiOrder` via `request()`) | `orderRateLimitPerSecond` (10; up to 30 with `algoId`) | `orderRateLimitPerMinute` (200; up to 600) |
-| `quote` (and `GetQuotesMultiple` via `request()`)    | 100                                                    | 1,000                                      |
-| `historicalData`                                     | 100                                                    | 1,000                                      |
-| everything else                                      | no limit                                               | no limit                                   |
+| Calls                                                                                                               | Per second                                             | Per minute                                 |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------ |
+| `placeOrder` (and `PlaceMultiOrder` via `request()`)                                                                | `orderRateLimitPerSecond` (10; up to 30 with `algoId`) | `orderRateLimitPerMinute` (200; up to 600) |
+| `quote` (and `GetQuotesMultiple` via `request()`)                                                                   | 100                                                    | 1,000                                      |
+| `historicalData`                                                                                                    | 100                                                    | 1,000                                      |
+| `optionChain` (and `optionChainSnapshot`'s chain lookup and `GetOptionChain` via `request()`; fixed, not a setting) | 5                                                      | 60                                         |
+| everything else                                                                                                     | no limit                                               | no limit                                   |
 
 - `"wait"` mode (default): a call waits for a free slot. An order waits at most
   `orderRateLimitMaxWait` (1 s); if it would need longer it rejects with `RateLimitError` (with

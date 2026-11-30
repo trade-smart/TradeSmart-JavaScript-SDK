@@ -40,6 +40,7 @@ const EXAMPLE_FILES = [
   "sliced-order.ts",
   "gtt.ts",
   "oco-exit.ts",
+  "live-option-chain.ts",
   "greeks.ts",
   "analytics.ts",
   "offline-broker-test.ts",

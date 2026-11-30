@@ -4,6 +4,46 @@ All notable changes to the `tradesmart` JavaScript and TypeScript SDK are docume
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.2.0] — 2026-11-30
+
+### Added
+
+- **Live option chain** on the stream:
+  `stream.optionChain(exchange, symbol, { expiry, strike, count, underlying, autoRecenter, onUpdate })`
+  resolves to a `LiveOptionChain` (types `LiveOptionChain`, `OptionChainOptions`, `OnUpdate`).
+  Contracts come from the script master, values from touchline ticks: building, reading, recentring
+  and closing a chain make no REST call. `rows()`, `snapshot()` (an
+  `OptionChainSnapshot`, so `pcr()` and `maxPain()` work), `recenter(strike)`, `close()` and
+  `await using`; `autoRecenter: true` follows the underlying (2 listed strikes away, at most once per
+  5 s). The window is 4 × `count` contracts (at most 200) plus the underlying. Chains and your own
+  subscriptions share keys as holders: your unsubscribe never cuts a chain's key, and a chain's keys
+  never reach your handlers unless you subscribed them. Bad arguments reject with `RangeError`. A
+  throwing or rejecting `onUpdate`, and a first window or automatic recentre refused by the
+  subscription limit, are logged and passed to the stream's `onError`. A row's values and
+  `updatedAt` always come from the same touchline tick, also when read in another chain's
+  `onUpdate`; depth updates refresh the values they carry (`bid`, `ask` and any other field)
+  without changing it. Guide:
+  `docs/analytics.md` ("Live option chain") and `docs/stream.md`; example
+  `examples/live-option-chain.ts` (runs on the offline broker). The guide also shows live Greeks,
+  buildup, PCR and max pain from a chain ("Live Greeks, buildup, PCR and max pain from the stream").
+- `ChainRow` has four new optional fields: `bid`, `ask`, `previousOpenInterest` and `updatedAt`
+  (filled by live chains; `optionChainSnapshot()` sets them to `null`).
+- Streams built by `OfflineBroker` can open live chains on the broker's script master.
+- `Quote.ulpp` / `Quote.llpp` and `DepthAck` / `DepthFeed` `ue` / `le`: the LPP (limit price
+  protection) band, upper and lower. F&O contracts only; not in TradeSmart's API docs (observed
+  live 2026-11-28); `null` when absent. They are required (not optional) TypeScript properties, so
+  objects of these types that you build by hand (for example test mocks) need them.
+
+### Changed
+
+- **`GetOptionChain` has a fixed client-side rate limit of 5 calls per second and 60 per minute**
+  (group `option_chain`), set by TradeSmart to protect the service. It covers `optionChain()`, the chain
+  lookup of `optionChainSnapshot()` and `request("GetOptionChain", ...)`, follows `rateLimitMode`, and
+  is not a `ClientConfig` setting.
+- **`count` above 50 is now refused client-side**: `optionChain()` and `optionChainSnapshot()` reject
+  with `RequestValidationError` for a `count` outside 1 to 50 and send nothing (before, a `count` above
+  50 was sent to the server).
+
 ## [2.1.2] — 2026-11-29
 
 ### Fixed

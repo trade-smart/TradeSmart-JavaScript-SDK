@@ -3,6 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { generate } from "../../scripts/gen-models.js";
+import { Decimal } from "../../src/lib/decimal.js";
+import type { ChainRow } from "../../src/models/generated/analytics.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MODELS_JSON = path.resolve(HERE, "../../../specifications/models.json");
@@ -41,6 +43,27 @@ describe("gen-models", () => {
     for (const [name, content] of files) {
       expect(content.startsWith(`// ${HEADER}`), name).toBe(true);
     }
+  });
+
+  it("makes a record field with a null default optional, and no other", () => {
+    const analytics = first.get("analytics.ts") ?? "";
+    for (const name of ["bid", "ask", "previousOpenInterest"]) {
+      expect(analytics).toContain(`readonly ${name}?: Decimal | null;`);
+    }
+    expect(analytics).toContain("readonly updatedAt?: Date | null;");
+    expect(analytics).toContain("readonly lastPrice: Decimal | null;"); // no default: required
+    // A hand-built row without them still type-checks (the analytics functions take such rows).
+    const row: ChainRow = {
+      strike: new Decimal(100),
+      optionType: "CE",
+      tradingsymbol: "X",
+      token: "1",
+      lastPrice: null,
+      openInterest: null,
+      volume: null,
+      close: null,
+    };
+    expect(row.bid).toBeUndefined();
   });
 
   it("is deterministic", () => {

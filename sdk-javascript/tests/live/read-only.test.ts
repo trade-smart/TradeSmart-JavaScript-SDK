@@ -17,8 +17,12 @@ import {
   TradeSmart,
   TradeSmartStream,
   TransactionType,
+  SubscriptionLimitError,
+  type LiveOptionChain,
   type ScripMatch,
 } from "../../src/index.js";
+import { maxPain, pcr } from "../../src/analytics/index.js";
+import { Decimal } from "decimal.js";
 import { liveEnabled } from "../setup/live-mode.js";
 import { record, shapeOf } from "./recorder.js";
 
@@ -376,6 +380,216 @@ describe.skipIf(!liveEnabled(process.env))("live read-only", () => {
       skip(ctx, `no touchline tick within ${String(STREAM_WAIT_MS / 1000)} s (market closed?)`);
     expect(ticks).toBeGreaterThan(0);
   });
+  /** NIFTY rows of the NFO script master whose expiry instant (15:30 IST) is still ahead. */
+  function liveNifty(
+    rows: readonly Record<string, string>[],
+    instrument: "FUT" | "OPT",
+  ): { row: Record<string, string>; expiry: string }[] {
+    const ist = new Date(Date.now() + 330 * 60_000); // IST wall clock read through the UTC getters
+    const today = ist.toISOString().slice(0, 10);
+    const beforeClose = ist.getUTCHours() * 60 + ist.getUTCMinutes() < 15 * 60 + 30;
+    return rows
+      .filter(
+        (r) =>
+          (r["Symbol"] ?? "").toUpperCase() === "NIFTY" &&
+          (r["Instrument"] ?? "").toUpperCase().startsWith(instrument),
+      )
+      .map((r) => ({ row: r, expiry: parseExpiry(r["Expiry"]) }))
+      .filter(
+        (o): o is { row: Record<string, string>; expiry: string } =>
+          o.expiry !== null && (o.expiry > today || (o.expiry === today && beforeClose)),
+      );
+  }
+
+  it("stream: live option chain of the nearest NIFTY expiry (count 2)", async (ctx) => {
+    const count = 2;
+    const rows = await observe("instruments:NFO", () => client.instruments("NFO"));
+    const futures = liveNifty(rows, "FUT").sort((a, b) => a.expiry.localeCompare(b.expiry));
+    const futureToken = futures[0]?.row["Token"];
+    if (futureToken === undefined || futureToken === "")
+      skip(ctx, "no unexpired NIFTY future in the NFO script master");
+    const options = liveNifty(rows, "OPT");
+    const nearest = options.map((o) => o.expiry).sort()[0];
+    if (nearest === undefined) skip(ctx, "no unexpired NIFTY option in the NFO script master");
+    const listed = new Map(
+      options.map((o) => [
+        o.row["TradingSymbol"] ?? "",
+        {
+          strike: (o.row["StrikePrice"] ?? o.row["Strike"] ?? "").trim() || null,
+          optionType: (o.row["OptionType"] ?? "").toUpperCase(),
+          expiry: o.expiry,
+        },
+      ]),
+    );
+    const underlying = `NFO|${futureToken}`;
+
+    /** Shape and sanity of the window: never a check of market values. */
+    function checkWindow(chain: LiveOptionChain, underlyingPrice: Decimal | null): void {
+      const strikes = chain.strikes;
+      const chainRows = chain.rows();
+      expect(chainRows.length).toBeGreaterThan(0);
+      expect(strikes.length).toBeGreaterThanOrEqual(1);
+      expect(strikes.length).toBeLessThanOrEqual(2 * count);
+      for (let i = 1; i < strikes.length; i += 1)
+        expect(strikes[i]?.gt(strikes[i - 1] ?? 0)).toBe(true); // sorted, unique
+      const centre = chain.centre;
+      expect(centre).not.toBeNull();
+      expect(strikes.some((s) => centre !== null && s.eq(centre))).toBe(true);
+      const first = strikes[0];
+      const last = strikes[strikes.length - 1];
+      if (underlyingPrice !== null && centre !== null && first && last && strikes.length > 1)
+        expect(centre.minus(underlyingPrice).abs().lte(last.minus(first))).toBe(true);
+      const keys = chainRows.map((r) => `${r.strike.toFixed()}|${r.optionType}`);
+      expect(new Set(keys).size).toBe(keys.length); // no duplicate row
+      const order = [...chainRows].sort(
+        (a, b) => a.strike.comparedTo(b.strike) || (a.optionType === "CE" ? -1 : 1),
+      );
+      expect(chainRows.map((r) => r.tradingsymbol)).toEqual(order.map((r) => r.tradingsymbol));
+      expect(new Set(chainRows.map((r) => r.strike.toFixed()))).toEqual(
+        new Set(strikes.map((s) => s.toFixed())),
+      );
+      const now = Date.now();
+      for (const row of chainRows) {
+        expect(["CE", "PE"]).toContain(row.optionType);
+        const entry = listed.get(row.tradingsymbol);
+        expect(entry, `${row.tradingsymbol} is not a listed NIFTY option`).toBeDefined();
+        expect(entry?.optionType).toBe(row.optionType);
+        expect(entry?.expiry).toBe(nearest);
+        const listedStrike = entry?.strike ?? null;
+        expect(
+          listedStrike,
+          `${row.tradingsymbol} has no strike in the script master`,
+        ).not.toBeNull();
+        if (listedStrike !== null) expect(row.strike.eq(listedStrike)).toBe(true);
+        for (const value of [
+          row.lastPrice,
+          row.close,
+          row.bid,
+          row.ask,
+          row.openInterest,
+          row.volume,
+          row.previousOpenInterest,
+        ]) {
+          if (value != null) expect(value.isFinite() && !value.isNegative()).toBe(true);
+        }
+        if (row.updatedAt != null) expect(row.updatedAt.getTime()).toBeLessThanOrEqual(now);
+      }
+    }
+
+    const priced = (chain: LiveOptionChain): boolean =>
+      chain.rows().some((r) => r.lastPrice !== null);
+    let updates = 0;
+    // Each window key gets one subscription acknowledgement per connection; a second message for
+    // the same key on the same connection is a real feed update (the ack alone carries the last
+    // values even when the market is closed). Keyed by `stream.reconnectCount`: after a reconnect
+    // every key is acknowledged again, which must not read as a feed update.
+    const perKey = new Map<string, number>();
+    let feeds = 0;
+    let reconnects = 0;
+    const started = performance.now();
+    let observed: Record<string, unknown> = {};
+    const error = await withStream({}, async (stream, failed) => {
+      /** Fail on a real stream error; a subscription-limit refusal is a skip, handled below. */
+      const failOnRealError = (): void => {
+        const f = failed();
+        if (f !== null && !(f instanceof SubscriptionLimitError)) throw f;
+      };
+      let chain: LiveOptionChain;
+      try {
+        chain = await stream.optionChain("NFO", "NIFTY", {
+          count,
+          underlying,
+          onUpdate: (_chain, row) => {
+            updates += 1;
+            const key = `${String(stream.reconnectCount)}|${row.token}`;
+            const seen = (perKey.get(key) ?? 0) + 1;
+            perKey.set(key, seen);
+            if (seen === 2) feeds += 1;
+          },
+        });
+      } catch (refused) {
+        if (refused instanceof SubscriptionLimitError)
+          skip(ctx, `subscription limit refused the chain: ${refused.message}`);
+        if (refused instanceof RangeError)
+          skip(ctx, `no NIFTY contract for the chain: ${refused.message}`);
+        throw refused;
+      }
+      const opened = Math.round(performance.now() - started);
+      {
+        await using live = chain; // close() at the end of the block
+        const deadline = Date.now() + STREAM_WAIT_MS;
+        while (!priced(live) && failed() === null && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        failOnRealError();
+        if (failed() instanceof SubscriptionLimitError)
+          skip(ctx, "subscription limit refused the first window of the chain");
+        if (!priced(live))
+          skip(ctx, `no priced row within ${String(STREAM_WAIT_MS / 1000)} s (market closed?)`);
+        const firstPrice = Math.round(performance.now() - started);
+        while (feeds === 0 && failed() === null && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        failOnRealError();
+        reconnects = stream.reconnectCount;
+        if (feeds === 0 && reconnects > 0)
+          skip(ctx, `reconnected during the wait (${String(reconnects)}x); feed not proven`);
+        if (feeds === 0)
+          skip(
+            ctx,
+            `market closed: only subscription acknowledgements, no feed update within ${String(STREAM_WAIT_MS / 1000)} s`,
+          );
+        const lp = stream.snapshot(underlying)?.["lp"];
+        const underlyingPrice = typeof lp === "string" && lp !== "" ? new Decimal(lp) : null;
+        expect(live.exchange).toBe("NFO");
+        expect(live.symbol).toBe("NIFTY");
+        expect(live.expiry.toISOString().slice(0, 10)).toBe(nearest);
+        checkWindow(live, underlyingPrice);
+        const snapshot = live.snapshot();
+        const pcrOi = pcr(snapshot);
+        const pcrVolume = pcr(snapshot, { by: "volume" });
+        const pain = maxPain(snapshot);
+        for (const ratio of [pcrOi, pcrVolume])
+          if (ratio !== null) expect(ratio.isFinite() && !ratio.isNegative()).toBe(true);
+        if (pain !== null) expect(live.strikes.some((s) => s.eq(pain.strike))).toBe(true);
+        const strikes = live.strikes;
+        const centre = live.centre;
+        const at = strikes.findIndex((s) => centre !== null && s.eq(centre));
+        const target = strikes[at + 1] ?? strikes[at - 1];
+        if (target === undefined) skip(ctx, "the window has one strike: nothing to recentre to");
+        try {
+          await live.recenter(target);
+        } catch (refused) {
+          if (refused instanceof SubscriptionLimitError)
+            skip(ctx, `subscription limit refused the recentre: ${refused.message}`);
+          throw refused;
+        }
+        expect(live.centre?.eq(target)).toBe(true);
+        checkWindow(live, null);
+        observed = {
+          openMs: opened,
+          firstPriceMs: firstPrice,
+          strikes: live.strikes.length,
+          rows: live.rows().length,
+          pricedRows: live.rows().filter((r) => r.lastPrice !== null).length,
+          missing: snapshot.missing.length,
+          pcrOi: pcrOi?.toFixed(4) ?? null,
+          pcrVolume: pcrVolume?.toFixed(4) ?? null,
+          hasMaxPain: pain !== null,
+        };
+      }
+      expect(chain.closed).toBe(true);
+      expect(chain.rows().length).toBeGreaterThan(0); // a closed chain still reads its last values
+    });
+    record(SUITE, "stream_live_option_chain", {
+      ms: Math.round(performance.now() - started),
+      updates,
+      feeds,
+      reconnects,
+      ...observed,
+    });
+    expect(error).toBeNull();
+  }, 90_000); // two script-master reads (instruments, optionChain), maybe a third at recenter, waits
 });
 
 /** `DD-MON-YYYY` (any case) as `YYYY-MM-DD`, or null when blank or unparseable. */

@@ -111,7 +111,13 @@ export function securityInfoCall(
   });
 }
 
-/** The `GetOptionChain` call (`count` is a whole number of at least 1: strikes per side). */
+/** The largest `count` of `optionChain` / `optionChainSnapshot` (and of the live chain), §2.3. */
+export const MAX_OPTION_CHAIN_COUNT = 50;
+
+/**
+ * The `GetOptionChain` call (`count` is a whole number from 1 to 50: strikes per side), in the
+ * `option_chain` rate group (§3.4), as `request("GetOptionChain")` is through names.ts.
+ */
 export function optionChainCall(
   uid: string,
   exchange: unknown,
@@ -126,8 +132,16 @@ export function optionChainCall(
   if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1) {
     throw fieldError("cnt", "greater_than_equal", "must be a whole number of at least 1");
   }
+  if (count > MAX_OPTION_CHAIN_COUNT) {
+    throw fieldError(
+      "cnt",
+      "less_than_equal",
+      `must be a whole number of at most ${String(MAX_OPTION_CHAIN_COUNT)}`,
+    );
+  }
   return readSpec({
     endpoint: "GetOptionChain",
+    rateGroup: "option_chain",
     payload: [
       ["uid", uid],
       ["exch", exch],

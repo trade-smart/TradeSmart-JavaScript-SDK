@@ -12,21 +12,37 @@ import { parseScriptMasterAsync, type ScriptMasterRow } from "./parse.js";
 /** All rows of one exchange's script master, in file order (shared: do not modify). */
 export type ParsedRows = readonly ScriptMasterRow[];
 
-/** The key of `ContractIndex.futures`: upper-cased, trimmed `Symbol` and `Exchange`. */
+/** Between the symbol and the exchange of a `futureKey` (NUL: in neither). */
+const KEY_SEPARATOR = "\u0000";
+
+/**
+ * The key of `ContractIndex.futures` and `ContractIndex.optionSeries`: upper-cased, trimmed
+ * `Symbol` and `Exchange`.
+ */
 export function futureKey(symbol: string, exchange: string): string {
-  return `${symbol.trim().toUpperCase()}\u0000${exchange.trim().toUpperCase()}`;
+  return `${symbol.trim().toUpperCase()}${KEY_SEPARATOR}${exchange.trim().toUpperCase()}`;
+}
+
+/** The upper-cased, trimmed `Symbol` and `Exchange` a `futureKey` was made of. */
+export function splitFutureKey(key: string): { symbol: string; exchange: string } {
+  const at = key.indexOf(KEY_SEPARATOR);
+  return at < 0
+    ? { symbol: key, exchange: "" }
+    : { symbol: key.slice(0, at), exchange: key.slice(at + KEY_SEPARATOR.length) };
 }
 
 /**
  * The indexes of one parsed script master (§8.4), each in file order and shared (do not modify):
- * `options` the option rows by upper-cased `TradingSymbol`; `futures` the future rows by
- * `futureKey(Symbol, Exchange)`; `instruments` the first row of every instrument (equity, future,
- * option, any other) by trimmed, upper-cased `TradingSymbol`, the contract `placeSlicedOrder`
- * resolves (§5.7).
+ * `options` the option rows by upper-cased `TradingSymbol`; `optionSeries` the option rows by
+ * `futureKey(Symbol, Exchange)`, the series a live option chain watches (§9.9); `futures` the
+ * future rows by `futureKey(Symbol, Exchange)`; `instruments` the first row of every instrument
+ * (equity, future, option, any other) by trimmed, upper-cased `TradingSymbol`, the contract
+ * `placeSlicedOrder` resolves (§5.7).
  */
 export interface ContractIndex {
   readonly rows: ParsedRows;
   readonly options: ReadonlyMap<string, readonly ScriptMasterRow[]>;
+  readonly optionSeries: ReadonlyMap<string, readonly ScriptMasterRow[]>;
   readonly futures: ReadonlyMap<string, readonly ScriptMasterRow[]>;
   readonly instruments: ReadonlyMap<string, ScriptMasterRow>;
 }
@@ -37,8 +53,10 @@ function push(map: Map<string, ScriptMasterRow[]>, key: string, row: ScriptMaste
   else bucket.push(row);
 }
 
-function buildIndex(rows: ParsedRows): ContractIndex {
+/** Build the indexes of one parsed script master (Python: `build_contract_index`). */
+export function buildContractIndex(rows: ParsedRows): ContractIndex {
   const options = new Map<string, ScriptMasterRow[]>();
+  const optionSeries = new Map<string, ScriptMasterRow[]>();
   const futures = new Map<string, ScriptMasterRow[]>();
   const instruments = new Map<string, ScriptMasterRow>();
   for (const row of rows) {
@@ -47,11 +65,12 @@ function buildIndex(rows: ParsedRows): ContractIndex {
     const instrument = (row["Instrument"] ?? "").toUpperCase();
     if (instrument.startsWith("OPT")) {
       if (name !== "") push(options, name, row);
+      push(optionSeries, futureKey(row["Symbol"] ?? "", row["Exchange"] ?? ""), row);
     } else if (instrument.startsWith("FUT")) {
       push(futures, futureKey(row["Symbol"] ?? "", row["Exchange"] ?? ""), row);
     }
   }
-  return { rows, options, futures, instruments };
+  return { rows, options, optionSeries, futures, instruments };
 }
 
 interface Pending {
@@ -75,7 +94,7 @@ class RowCache {
     const record: Pending = {
       key,
       promise: readFile(file).then(async (bytes) =>
-        buildIndex(Object.freeze(await parseScriptMasterAsync(bytes, path.basename(file)))),
+        buildContractIndex(Object.freeze(await parseScriptMasterAsync(bytes, path.basename(file)))),
       ),
     };
     this.pending.set(code, record);

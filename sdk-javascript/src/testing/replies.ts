@@ -351,6 +351,8 @@ export function quote(
     lut: epoch(when),
     uc: "",
     lc: "",
+    ulpp: "",
+    llpp: "",
     wk52_h: "",
     wk52_l: "",
     toi: "0",
@@ -936,7 +938,8 @@ function snapshot(
     for (const key of DEPTH) message[key] ??= "0.00";
     for (const key of DEPTH_QTY) message[key] ??= "0";
     Object.assign(message, { cp: "0.00", ltt: "", ltq: "0", tbq: "0", tsq: "0" });
-    Object.assign(message, { lc: "0.00", uc: "0.00", "52h": "0.00", "52l": "0.00" });
+    Object.assign(message, { lc: "0.00", uc: "0.00", ue: "0.00", le: "0.00" });
+    Object.assign(message, { "52h": "0.00", "52l": "0.00" });
   }
   for (const [key, value] of Object.entries(fields)) {
     if (key !== "tsym" && key !== "token") message[key] = value;

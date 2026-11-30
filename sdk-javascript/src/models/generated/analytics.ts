@@ -12,6 +12,10 @@ export interface ChainRow {
   readonly openInterest: Decimal | null;
   readonly volume: Decimal | null;
   readonly close: Decimal | null;
+  readonly bid?: Decimal | null;
+  readonly ask?: Decimal | null;
+  readonly previousOpenInterest?: Decimal | null;
+  readonly updatedAt?: Date | null;
 }
 
 /** Quotes for a set of option contracts taken at `fetched_at`. */

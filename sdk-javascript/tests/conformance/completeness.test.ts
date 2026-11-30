@@ -40,6 +40,12 @@ const levels = vectorLevels();
 const conformanceTests = readdirSync(HERE).filter((n) => n.endsWith(".test.ts"));
 const stemOf = (file: string): string => file.replace(/\.json$/, "");
 
+/**
+ * Vector files whose runner lands in a later task of the plan in progress; each entry leaves this
+ * list as its runner is added (the last test below fails while both exist).
+ */
+const PENDING: ReadonlySet<string> = new Set<string>([]);
+
 describe("conformance vectors", () => {
   it("the §1.1 table lists exactly the vector files on disk", () => {
     expect([...levels.keys()].sort()).toEqual(vectorFiles);
@@ -47,7 +53,7 @@ describe("conformance vectors", () => {
 
   it("every Required vector has tests/conformance/<stem>.test.ts", () => {
     const missing = [...levels]
-      .filter(([, level]) => level === "Required")
+      .filter(([file, level]) => level === "Required" && !PENDING.has(file))
       .map(([file]) => stemOf(file))
       .filter((stem) => !conformanceTests.includes(`${stem}.test.ts`));
     expect(missing).toEqual([]);
@@ -55,10 +61,19 @@ describe("conformance vectors", () => {
 
   it("every Recommended vector has tests/conformance/<stem>.test.ts", () => {
     const missing = [...levels]
-      .filter(([, level]) => level === "Recommended")
+      .filter(([file, level]) => level === "Recommended" && !PENDING.has(file))
       .map(([file]) => stemOf(file))
       .filter((stem) => !conformanceTests.includes(`${stem}.test.ts`));
     expect(missing).toEqual([]);
+  });
+
+  it("every PENDING vector exists and has no runner yet", () => {
+    for (const file of PENDING) {
+      expect(vectorFiles, file).toContain(file);
+      expect(conformanceTests, `${file} has a runner: remove it from PENDING`).not.toContain(
+        `${stemOf(file)}.test.ts`,
+      );
+    }
   });
 
   it("every conformance test file belongs to a vector file (or is this one)", () => {

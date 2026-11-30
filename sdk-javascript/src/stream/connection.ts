@@ -17,7 +17,13 @@ import {
 import { makeLog, type Logger } from "../lib/log.js";
 import { cleanServerText, redactText } from "../lib/redact.js";
 import { systemClock, type Clock } from "../lib/ratelimit.js";
-import type { ConnectAck } from "../models/generated/stream.js";
+import type {
+  ConnectAck,
+  DepthAck,
+  DepthFeed,
+  TouchlineAck,
+  TouchlineFeed,
+} from "../models/generated/stream.js";
 import {
   ackAccepted,
   connectMessage,
@@ -40,11 +46,29 @@ import {
   type ParsedMessage,
   type RawFrame,
 } from "./protocol.js";
-import { SnapshotCache, StateMachine, StreamState, SubscriptionRegistry } from "./state.js";
+import {
+  SnapshotCache,
+  StateMachine,
+  StreamState,
+  SubscriptionRegistry,
+  messageKey,
+} from "./state.js";
 import { WS_MAX_PAYLOAD } from "../transport/limits.js";
 
 /** Milliseconds a closing handshake may take before the socket is dropped (§9.7). */
 export const CLOSE_TIMEOUT_MS = 2000;
+
+/**
+ * A live chain's feed: called from the socket handler with every touchline (`tk` / `tf`,
+ * `touchline` true) or depth message of a key the chain holds, right after the snapshot was
+ * merged, so the chain keeps the merged values with the tick that made them. It must return at
+ * once; a throw is logged and ignored.
+ */
+export type ChainFeed = (
+  message: TouchlineAck | TouchlineFeed | DepthAck | DepthFeed,
+  key: string,
+  touchline: boolean,
+) => void;
 
 /**
  * Where a connection reports to (the public stream's delivery layer). Every method is called
@@ -156,6 +180,13 @@ export class StreamConnection {
   #reconnects = 0;
   #heartbeatAcks = 0;
   #connectedAt = 0;
+  /** The live chains' feeds, by holder (§9.4, §9.9). */
+  readonly chainFeeds = new Map<object, ChainFeed>();
+  /**
+   * Internal test seam: sees every parsed inbound message first; returning `false` drops it (as
+   * if it never arrived). Null in normal use.
+   */
+  tap: ((parsed: ParsedMessage) => unknown) | null = null;
 
   constructor(options: StreamConnectionOptions) {
     this.#clientId = options.clientId;
@@ -188,6 +219,11 @@ export class StreamConnection {
   /** The terminal error once the stream ended with one, else null. */
   get terminalError(): TradeSmartError | null {
     return this.#error;
+  }
+
+  /** The subscription registry (read it; change it only through the methods here). */
+  get registry(): SubscriptionRegistry {
+    return this.#registry;
   }
 
   /**
@@ -261,8 +297,10 @@ export class StreamConnection {
     return this.#operation(() => {
       const keys = toScripKeys(instruments);
       if (keys.length === 0) return;
-      this.#registry.removeTouchline(keys);
-      this.#sendIfConnected(unsubscribeTouchlineMessage(keys));
+      // A key a live chain still holds stays subscribed (no u); the client's handlers stop
+      // receiving its ticks all the same (§9.4).
+      const unsubscribe = this.#registry.removeClientTouchline(keys);
+      if (unsubscribe.length > 0) this.#sendIfConnected(unsubscribeTouchlineMessage(unsubscribe));
     });
   }
 
@@ -311,6 +349,39 @@ export class StreamConnection {
       this.#registry.positions = false;
       this.#sendIfConnected(unsubscribePositionsMessage());
     });
+  }
+
+  // --- live chain holders (§9.4, §9.9) ----------------------------------------------------------
+  //
+  // Like the subscriptions above, each change updates the registry and sends in one synchronous
+  // step, and the (re)connect replay is one synchronous step too: a change made while
+  // reconnecting is sent exactly once (by the replay or here), never by both.
+
+  /**
+   * Make `holder` hold `keys` (formatted `EXCH|TOKEN`); `t` only for keys no one held. Throws
+   * `TradeSmartError` once CLOSED and `SubscriptionLimitError` (nothing registered or sent) when
+   * the union of every holder's keys plus the depth keys would exceed the limit.
+   */
+  chainAcquire(holder: object, keys: readonly string[]): void {
+    if (this.#machine.state === StreamState.CLOSED) {
+      throw new TradeSmartError("stream is closed; create a new stream");
+    }
+    if (keys.length === 0) return;
+    this.#registry.ensureCapacity({ touchline: keys });
+    const subscribe = this.#registry.acquire(holder, keys);
+    if (subscribe.length > 0) this.#sendIfConnected(touchlineMessage(subscribe));
+  }
+
+  /** `holder` lets go of `keys`; `u` only for keys it held last. Never throws for CLOSED. */
+  chainRelease(holder: object, keys: Iterable<string>): void {
+    const unsubscribe = this.#registry.release(holder, keys);
+    if (unsubscribe.length > 0) this.#sendIfConnected(unsubscribeTouchlineMessage(unsubscribe));
+  }
+
+  /** The stream is ending: drop `holder`'s keys and feed without sending anything. */
+  chainDrop(holder: object): void {
+    this.chainFeeds.delete(holder);
+    this.#registry.release(holder, this.#registry.heldBy(holder));
   }
 
   /** Run a subscription change synchronously (atomic with the replay); a throw rejects. */
@@ -545,6 +616,7 @@ export class StreamConnection {
     if (link !== this.#link || this.#ended) return;
     link.lastFrameAt = this.#clock.now();
     const parsed = parseMessage(data, this.#log);
+    if (this.tap !== null && this.tap(parsed) === false) return;
     switch (parsed.kind) {
       case "HeartbeatAck":
         this.#heartbeatAcks += 1;
@@ -554,9 +626,14 @@ export class StreamConnection {
         return;
       case "TouchlineAck":
       case "TouchlineFeed":
+        this.#snapshots.update(parsed.message.raw); // every key, whoever holds it
+        // Held by chains only: never reaches the client's handlers or its backlog (§9.4).
+        if (!this.#routeToChains(parsed.message)) return;
+        break;
       case "DepthAck":
       case "DepthFeed":
         this.#snapshots.update(parsed.message.raw);
+        this.#routeToChains(parsed.message, false); // the chains keep their keys' merged values
         break;
       default:
         break;
@@ -566,6 +643,34 @@ export class StreamConnection {
     } catch (error) {
       this.#log.error(`stream sink raised: ${errorKind(error)}`);
     }
+  }
+
+  /**
+   * Feed `message` to the chains holding its key; true when the client gets it too (§9.4). A feed
+   * never stops the reader: its throw is logged.
+   */
+  #routeToChains(
+    message: TouchlineAck | TouchlineFeed | DepthAck | DepthFeed,
+    touchline = true,
+  ): boolean {
+    const key = messageKey(message.raw);
+    if (key === null) return true;
+    const holders = this.#registry.chainHolders.get(key);
+    if (holders !== undefined) {
+      for (const holder of [...holders]) {
+        const feed = this.chainFeeds.get(holder);
+        if (feed === undefined) continue;
+        try {
+          feed(message, key, touchline);
+        } catch (error) {
+          this.#log.error("live option chain feed raised", {
+            logger: "tradesmart.stream",
+            error: errorKind(error),
+          });
+        }
+      }
+    }
+    return this.#registry.deliversToClient(key);
   }
 
   // --- tasks -----------------------------------------------------------------------------------

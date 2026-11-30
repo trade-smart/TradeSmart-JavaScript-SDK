@@ -25,7 +25,9 @@ A bad argument that is a programming error rather than a data problem, such as a
 SDK does not know, is a plain `TypeError`, and nothing is sent. An abort before the request was handed
 over, or on a read, rejects with the signal's own reason (usually an `AbortError`), never an SDK
 error; an abort after the hand-over on a write is an `OrderStatusUnknownError` (see
-[below](#what-counts-as-unknown-on-a-write)).
+[below](#what-counts-as-unknown-on-a-write)). One exception: `generateSession` aborted after the
+hand-over rejects with `AuthenticationError` (`GenAcsTok outcome unknown: the authorisation code is
+single-use; restart the login`), as a read timeout on it does.
 
 ## Handling errors
 
@@ -114,7 +116,9 @@ replaced by spaces; the `emsg` attribute keeps them.
 
 A state-changing call rejects with `OrderStatusUnknownError` when the request may have reached
 TradeSmart and no definitive answer came back: a timeout after sending, a dropped or reset
-connection, a gateway error page, a body that cannot be read, a body that is not JSON (including one
+connection, a gateway error page, a response that misses the total deadline (6 × `readTimeout` from
+the send), a body above the 32 MiB cap ([limits](reference.md#limits)), a body that cannot be read, a
+body that is not JSON (including one
 containing `NaN` or `Infinity`, which JSON does not allow), a success that lacks the documented
 `stat` word, and **a non-certificate TLS error after the connection opened**. An **abort after the
 request was handed over** on a write rejects with `OrderStatusUnknownError`; its `abortReason` holds
@@ -148,6 +152,7 @@ items in order.
 | `AuthenticationError: No usable access token` or `Access token expired`              | TradeSmart tokens end at the next 06:00 IST. Log in again and create a new client. If the machine's clock is wrong, fix it (`checkTokenExpiry: false` lets the server decide)             |
 | `AuthenticationError` on every call although the token is fresh                      | Compare the machine's public IP with the **Primary** and **Secondary Static IP** of your app on the API Dashboard. The registered IP can be changed at most 2 times per day               |
 | `GenAcsTok` failed, "authorisation code is single-use"                               | The one-time code was used, expired, or its outcome is unknown. Restart the login: a code never works twice                                                                               |
+| `AuthenticationError: GenAcsTok outcome unknown` after aborting `generateSession`    | The abort came after the request was sent, so the code may be used up (since 2.1.2; before, the signal's own reason). Restart the login                                                   |
 
 ### Orders
 

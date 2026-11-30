@@ -4,7 +4,7 @@
 // or the Python SDK's `python -m tradesmart login`, see docs/getting-started.md), or
 // TRADESMART_CLIENT_ID together with TRADESMART_ACCESS_TOKEN. No keys or tokens appear in this file.
 //
-// Run it from a project that has `tradesmart` installed (Node 22.18 or newer, or Node 24):
+// Run it from a project that has `tradesmart` installed (Node 22.19 or newer):
 //   node login-and-profile.ts
 import { AuthenticationError, ConfigurationError, TradeSmart } from "tradesmart";
 

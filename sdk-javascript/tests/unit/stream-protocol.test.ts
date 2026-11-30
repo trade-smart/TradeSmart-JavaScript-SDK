@@ -252,7 +252,7 @@ describe("SubscriptionRegistry (§9.4)", () => {
       { t: "o", actid: "U1" },
       { t: "p", uid: "U1" },
     ]);
-    r.removeTouchline(["NSE|1", "NSE|3"]);
+    r.removeClientTouchline(["NSE|1", "NSE|3"]);
     r.orders = false;
     expect(r.restoreMessages("U1")).toEqual([
       { t: "d", k: "BSE|2#NSE|9" },

@@ -289,3 +289,26 @@ describe("stream messages", () => {
     expect(tick.lastPrice).toBeNull();
   });
 });
+
+describe("LPP band", () => {
+  const messages = fixture("ws_messages.json") as Record<string, Record<string, unknown>>;
+
+  it("Quote parses ulpp and llpp as Decimal", () => {
+    const q = parseQuote(fixture("get_quotes_success.json")) as unknown as Record<string, unknown>;
+    expect(q["ulpp"]).toBeInstanceOf(Decimal);
+    expect((q["ulpp"] as Decimal).equals(new Decimal("20.65"))).toBe(true);
+    expect((q["llpp"] as Decimal).equals(new Decimal("0.05"))).toBe(true);
+  });
+
+  it("DepthAck parses ue and le, keeping 0.00", () => {
+    const dk = STREAM_MESSAGE_PARSERS["dk"]?.(messages["dk"]) as Record<string, unknown>;
+    expect((dk["ue"] as Decimal).equals(new Decimal("32.30"))).toBe(true);
+    expect((dk["le"] as Decimal).equals(new Decimal("0"))).toBe(true);
+  });
+
+  it("DepthFeed without the band leaves ue and le null", () => {
+    const df = STREAM_MESSAGE_PARSERS["df"]?.(messages["df"]) as Record<string, unknown>;
+    expect(df["ue"] ?? null).toBeNull();
+    expect(df["le"] ?? null).toBeNull();
+  });
+});

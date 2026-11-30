@@ -17,6 +17,7 @@ import { defaultTokenFilePath } from "../../src/token-store/token-file.js";
 import {
   METHODS,
   NONCE_ENV,
+  ORDER_RATE_ENV,
   PROTOCOL,
   WireCapture,
   buildFromEnvironment,
@@ -122,7 +123,7 @@ async function converse(
     client,
     {
       nonce: extra.nonce ?? NONCE,
-      version: "2.1.2",
+      version: "2.2.0",
       environment: "uat",
       capture,
       secrets: extra.secrets ?? [],
@@ -187,7 +188,7 @@ describe("the handshake", () => {
     const run = await converse(w.client, w.capture, []);
     expect(run.hello).toEqual({
       sdk: "javascript",
-      version: "2.1.2",
+      version: "2.2.0",
       environment: "uat",
       client_id: "OFFLINE01",
       run: NONCE,
@@ -203,7 +204,7 @@ describe("the handshake", () => {
     const out: string[] = [];
     const code = await serve(Readable.from([]), { write: (t: string) => out.push(t) }, w.client, {
       nonce: "  ",
-      version: "2.1.2",
+      version: "2.2.0",
       environment: "uat",
       capture: w.capture,
     });
@@ -876,7 +877,7 @@ describe("the protocol loop", () => {
       Readable.from([text.slice(0, 10), text.slice(10, 50), text.slice(50)]),
       { write: (t: string) => out.push(t) },
       client,
-      { nonce: NONCE, version: "2.1.2", environment: "uat", capture: new WireCapture() },
+      { nonce: NONCE, version: "2.2.0", environment: "uat", capture: new WireCapture() },
     );
     expect(code).toBe(0);
     expect(calls).toEqual(["profile", "profile"]);
@@ -934,7 +935,7 @@ describe("the protocol loop", () => {
       Readable.from([request(1, "profile")]),
       { write: (t: string) => out.push(t) },
       client,
-      { nonce: NONCE, version: "2.1.2", environment: "uat", capture: new WireCapture() },
+      { nonce: NONCE, version: "2.2.0", environment: "uat", capture: new WireCapture() },
     );
     expect(code).toBe(1);
     expect(calls).toEqual([]);
@@ -1077,7 +1078,7 @@ describe("the start-up refusal", () => {
       Promise.resolve({
         client: w.client,
         capture: w.capture,
-        version: "2.1.2",
+        version: "2.2.0",
         environment: "uat",
         secrets: [],
         close,
@@ -1301,13 +1302,31 @@ describe("buildFromEnvironment (the program's build path, offline)", () => {
       });
       expect(built.client.clientId).toBe("UAT123");
       expect(built.environment).toBe("uat");
-      expect(built.version).toBe("2.1.2");
+      expect(built.version).toBe("2.2.0");
       expect(built.client.config.baseUrl).toBe(URLS.TRADESMART_ENV_BASE_URL);
       expect(built.secrets).toContain(token);
       expect(built.capture.dispatched).toBe(0); // building sends nothing
       expect(String(built.client)).not.toContain(token);
       await expect(built.close()).resolves.toBeUndefined();
       expect(built.capture.dispatched).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("builds the client with the harness's order rate (mock-only switch) or the SDK default", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tradesmart-driver-build-"));
+    chmodSync(dir, 0o700);
+    try {
+      const file = login(dir, "UAT123", "synthetic-saved-login-token-0043");
+      const base = { ...URLS, [NONCE_ENV]: NONCE, TRADESMART_TOKEN_FILE: file, HOME: dir };
+      const fast = await buildFromEnvironment({ ...base, [ORDER_RATE_ENV]: "600" });
+      expect(fast.client.config.orderRateLimitPerMinute).toBe(600);
+      expect(fast.capture.dispatched).toBe(0);
+      await fast.close();
+      const plain = await buildFromEnvironment(base);
+      expect(plain.client.config.orderRateLimitPerMinute).toBe(200);
+      await plain.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1351,5 +1370,90 @@ describe("the entry guard compares real paths", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the mock-only order rate (TRADESMART_LIVE_DRIVER_ORDER_RATE)", () => {
+  const OK: Env = {
+    [NONCE_ENV]: NONCE,
+    TRADESMART_LIVE_TESTS: "1",
+    TRADESMART_LIVE_ORDER_TESTS: "1",
+  };
+  const store = (): Parameters<typeof planEnvironment>[1] => ({
+    defaultTokenFilePath,
+    savedClientId: () => null,
+    platform: "linux",
+    home: "/home/u",
+    cwd: "/repo",
+  });
+  const URLS = {
+    TRADESMART_ENV: "uat",
+    TRADESMART_ENV_BASE_URL: "https://uat.example.test/NorenWClientAPIV2",
+    TRADESMART_ENV_WS_URL: "wss://uat.example.test/ws/",
+    TRADESMART_ENV_AUTHORIZE_URL: "https://uat.example.test/authorize",
+  };
+
+  it("is the documented variable", () => {
+    expect(ORDER_RATE_ENV).toBe("TRADESMART_LIVE_DRIVER_ORDER_RATE");
+  });
+
+  it.each(["10", "200", "540", "600"])("starts with the rate %j", (rate) => {
+    expect(startRefusal({ ...OK, [ORDER_RATE_ENV]: rate })).toBeNull();
+  });
+
+  it.each([
+    "0",
+    "1",
+    "9",
+    "601",
+    "1000",
+    "600.0",
+    "0600",
+    "+600",
+    "-1",
+    " 600",
+    "600 ",
+    "600\n",
+    "",
+    "six hundred",
+    "1e2",
+    "٦٠٠",
+  ])("refuses to start with the rate %j", (rate) => {
+    const reason = startRefusal({ ...OK, [ORDER_RATE_ENV]: rate });
+    expect(reason).toMatch(/refusing/);
+    expect(reason).toContain(ORDER_RATE_ENV);
+    expect(reason).toContain("from 10 to 600");
+  });
+
+  it("a bad rate is exit 2 before any client is built", async () => {
+    const build = vi.fn<(env: Env) => Promise<Built>>();
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const code = await runProgram(
+      { ...OK, [ORDER_RATE_ENV]: "601" },
+      {
+        stdin: Readable.from([]),
+        stdout: { write: (t: string) => stdout.push(t) },
+        stderr: { write: (t: string) => stderr.push(t) },
+      },
+      build,
+    );
+    expect(code).toBe(2);
+    expect(build).not.toHaveBeenCalled();
+    expect(stdout).toEqual([]);
+    expect(stderr.join("")).toContain(ORDER_RATE_ENV);
+  });
+
+  it("the client config carries the rate when it is set, the SDK default otherwise", () => {
+    expect(planEnvironment({ [ORDER_RATE_ENV]: "600" }, store()).config).toEqual({
+      orderRateLimitPerMinute: 600,
+    });
+    expect(planEnvironment({ ...URLS, [ORDER_RATE_ENV]: "600" }, store()).config).toMatchObject({
+      orderRateLimitPerMinute: 600,
+      baseUrl: URLS.TRADESMART_ENV_BASE_URL,
+    });
+    expect(planEnvironment({}, store()).config).not.toHaveProperty("orderRateLimitPerMinute");
+    expect(planEnvironment(URLS, store()).config).not.toHaveProperty("orderRateLimitPerMinute");
+    expect(() => planEnvironment({ [ORDER_RATE_ENV]: "601" }, store())).toThrow(ORDER_RATE_ENV);
   });
 });

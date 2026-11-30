@@ -143,5 +143,8 @@ console.log(r.status, r.iv);
 `"bsm"`. `years <= 0` gives the at-expiry result. Inside the formulas the time to expiry is floored at one
 minute; `yearsToExpiry` reports the real value.
 
+To compute Greeks for a live option chain from the stream's prices (no REST call), see
+[Live Greeks, buildup, PCR and max pain from the stream](analytics.md#live-greeks-buildup-pcr-and-max-pain-from-the-stream).
+
 The numbers agree with the Python SDK's within the shared vectors' tolerances, not bit for bit: the
 standard normal functions are computed independently.

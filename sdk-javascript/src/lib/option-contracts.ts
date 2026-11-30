@@ -40,7 +40,7 @@ function checkedIso(year: number, month: number, day: number): string | null {
 }
 
 /** Script-master expiry (`26-NOV-2026`, any letter case) to `YYYY-MM-DD`, or `null`. */
-function parseScriptExpiry(value: string): string | null {
+export function parseScriptExpiry(value: string): string | null {
   const m = SCRIPT_DATE.exec(value.trim());
   if (m === null) return null;
   const month = MONTHS.indexOf((m[2] as string).toLowerCase());
