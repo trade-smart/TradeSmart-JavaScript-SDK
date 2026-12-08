@@ -1,6 +1,6 @@
 # Reference
 
-Every public name of the `tradesmart` package. Version 2.2.0. The package is ESM-only (Node 22.19 or
+Every public name of the `tradesmart` package. Version 2.3.0. The package is ESM-only (Node 22.19 or
 newer, `"type": "module"`); the main entry point is `tradesmart` (also `tradesmart/greeks`,
 `tradesmart/analytics` and `tradesmart/testing`).
 
@@ -179,16 +179,17 @@ Fixed by the SDK (not settings):
 
 ## Helpers
 
-| Name                                       | What                                                                                                                                     |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `roundToTick(price, tickSize)`             | The price rounded to the tick grid, as text (a half-way price rounds away from zero)                                                     |
-| `istDate("YYYY-MM-DD")`                    | A calendar-date time input (00:00 IST)                                                                                                   |
-| `buildAuthorizeUrl(appKey)`                | The login page URL                                                                                                                       |
-| `computeChecksum(appKey, secretKey, code)` | The lowercase hex SHA-256 of `appKey + secretKey + code`                                                                                 |
-| `AccessToken`                              | The login result: `accessToken` (a masked `Secret`; `.reveal()` gives the text), `userId`, `issuedAt`, `expiresAt`, `isExpired()`        |
-| `Decimal`                                  | decimal.js, re-exported                                                                                                                  |
-| `isOco(gtt)`, `ocoSides(gtt)`              | OCO row helpers: is it an OCO; `{ stopLoss, target }` as `{ leg, triggerValue }`, or `null` when ambiguous (a repeated or equal trigger) |
-| `VERSION`                                  | `"2.2.0"`                                                                                                                                |
+| Name                                       | What                                                                                                                                        |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `roundToTick(price, tickSize)`             | The price rounded to the tick grid, as text (a half-way price rounds away from zero)                                                        |
+| `istDate("YYYY-MM-DD")`                    | A calendar-date time input (00:00 IST)                                                                                                      |
+| `rejectionKind(text)`                      | `"price_band"` when `text` (an order's `rejectReason`, an `emsg`, any message) holds an observed price-band text, else `null`; never throws |
+| `buildAuthorizeUrl(appKey)`                | The login page URL                                                                                                                          |
+| `computeChecksum(appKey, secretKey, code)` | The lowercase hex SHA-256 of `appKey + secretKey + code`                                                                                    |
+| `AccessToken`                              | The login result: `accessToken` (a masked `Secret`; `.reveal()` gives the text), `userId`, `issuedAt`, `expiresAt`, `isExpired()`           |
+| `Decimal`                                  | decimal.js, re-exported                                                                                                                     |
+| `isOco(gtt)`, `ocoSides(gtt)`              | OCO row helpers: is it an OCO; `{ stopLoss, target }` as `{ leg, triggerValue }`, or `null` when ambiguous (a repeated or equal trigger)    |
+| `VERSION`                                  | `"2.3.0"`                                                                                                                                   |
 
 ## Enums
 

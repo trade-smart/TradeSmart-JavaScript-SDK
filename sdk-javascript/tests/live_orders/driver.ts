@@ -371,7 +371,9 @@ function validationFields(error: object): string[] {
 /** The contract name an SDK error maps to, or `null` when the SDK does not name it. */
 function contractName(error: unknown): string | null {
   if (!(error instanceof Error)) return null;
-  const name = error.name;
+  // A price-band refusal is an order refusal for the harness (live-driver.md): an unmapped name
+  // would be reported as an unknown outcome on a state-changing call.
+  const name = error.name === "PriceBandError" ? "OrderRejectedError" : error.name;
   if (
     API_ERRORS.has(name) ||
     PLAIN_ERRORS.has(name) ||

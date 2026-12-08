@@ -66,14 +66,27 @@ const STATE_CHANGING: ReadonlySet<string> = new Set([
   "CancelIceBergOrder",
 ]);
 
+/**
+ * The rate group of each endpoint name (§3.4). `orders` is one shared client-side limit for the five
+ * normal-order calls, place, modify, cancel and exit alike (TradeSmart, 2026-12-05: 600 order calls
+ * a minute, modifications and cancellations included); GTT, OCO and iceberg calls are not in it.
+ */
 const RATE_GROUPS: Readonly<Record<string, RateGroup>> = Object.freeze({
   PlaceOrder: "orders",
   PlaceMultiOrder: "orders",
+  ModifyOrder: "orders",
+  CancelOrder: "orders",
+  ExitSNOOrder: "orders",
   GetQuotes: "quotes",
   GetQuotesMultiple: "quotes",
   TPSeries: "tpseries",
   GetOptionChain: "option_chain",
 });
+
+/** The rate group of a documented endpoint name (`null`: no client-side limit). */
+export function rateGroupOf(endpoint: string): RateGroup | null {
+  return RATE_GROUPS[endpoint] ?? null;
+}
 
 /** Documented spelling of every name the guards know, keyed in lower case. */
 const CANONICAL: ReadonlyMap<string, string> = new Map(
@@ -106,7 +119,7 @@ export function canonicalEndpoint(name: string): EndpointInfo {
   return Object.freeze({
     endpoint,
     stateChanging: STATE_CHANGING.has(endpoint),
-    rateGroup: RATE_GROUPS[endpoint] ?? null,
+    rateGroup: rateGroupOf(endpoint),
     successWords:
       gttWord !== undefined ? Object.freeze([gttWord]) : iceberg ? ICEBERG_WORDS : OK_WORDS,
     ignoreCase: gttWord !== undefined,

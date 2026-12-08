@@ -157,6 +157,16 @@ export class OrderRejectedError extends APIError {
   override name = "OrderRejectedError";
 }
 
+/**
+ * An `OrderRejectedError` of `placeOrder`, `modifyOrder`, `exitOrder` (or `PlaceMultiOrder`
+ * through `request()`) whose message holds an observed price-band text: the exchange's LPP band
+ * or a circuit limit (see `rejectionKind`). Same fields; code that catches `OrderRejectedError`
+ * still catches it. Definite: nothing was placed.
+ */
+export class PriceBandError extends OrderRejectedError {
+  override name = "PriceBandError";
+}
+
 /** Details of a `ResponseParseError`. */
 export interface ResponseParseOptions {
   endpoint: string;

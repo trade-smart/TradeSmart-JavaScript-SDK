@@ -1155,7 +1155,7 @@ describe("requests, config and rate limit", () => {
     expect(client.config.backoffBase).toBe(0.001);
     expect(client.config.backoffCap).toBe(0.001);
     expect(client.config.baseUrl).toBe("https://offline.tradesmart.invalid/NorenWClientAPIv2");
-    expect(client.config.orderRateLimitPerMinute).toBe(200);
+    expect(client.config.orderRateLimitPerMinute).toBe(600);
   });
 
   it("the client-side order rate limit still applies (RateLimitError beyond 10 a second)", async () => {

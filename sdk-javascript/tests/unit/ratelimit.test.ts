@@ -37,17 +37,17 @@ describe("RateLimiter", () => {
     expect(clock.sleeps).toEqual([600]);
   });
 
-  it("raises RateLimitError for the 201st order in a minute", async () => {
+  it("raises RateLimitError for the 601st order in a minute", async () => {
     const clock = new FakeClock();
-    const rl = limiter(clock);
-    for (let i = 0; i < 200; i++) {
+    const rl = limiter(clock, { orderRateLimitPerSecond: 30, algoId: "ALGO1" });
+    for (let i = 0; i < 600; i++) {
       await rl.acquire("orders", "PlaceOrder");
-      clock.time += 150; // 10 per second never trips; 200 calls span 30 s
+      clock.time += 50; // 20 per second never trips the 30 per second window; 600 calls span 30 s
     }
     const err = await caught(rl.acquire("orders", "PlaceOrder"));
     expect(err).toBeInstanceOf(RateLimitError);
     const e = err as RateLimitError;
-    expect(e.message).toBe("client-side rate limit for place_order (200 per minute)");
+    expect(e.message).toBe("client-side rate limit for orders (600 per minute)");
     expect(e.endpoint).toBe("PlaceOrder");
     expect(e.httpStatus).toBeNull();
     expect(e.retryAfter).not.toBeNull();
@@ -60,7 +60,7 @@ describe("RateLimiter", () => {
     for (let i = 0; i < 10; i++) await rl.acquire("orders", "PlaceOrder");
     const err = (await caught(rl.acquire("orders", "PlaceMultiOrder"))) as RateLimitError;
     expect(err).toBeInstanceOf(RateLimitError);
-    expect(err.message).toBe("client-side rate limit for place_order (10 per second)");
+    expect(err.message).toBe("client-side rate limit for orders (10 per second)");
     expect(err.endpoint).toBe("PlaceMultiOrder");
     expect(err.retryAfter).toBe(1);
     expect(clock.sleeps).toEqual([]);
@@ -80,9 +80,29 @@ describe("RateLimiter", () => {
     const rl = limiter(clock, { orderRateLimitPerSecond: 1, orderRateLimitMaxWait: 0.5 });
     await rl.acquire("orders", "PlaceOrder");
     const err = (await caught(rl.acquire("orders", "PlaceOrder"))) as RateLimitError;
-    expect(err.message).toBe("client-side rate limit for place_order (1 per second)");
+    expect(err.message).toBe("client-side rate limit for orders (1 per second)");
     expect(err.retryAfter).toBe(1);
     expect(clock.sleeps).toEqual([]);
+  });
+
+  it("both windows full: the message names the window with the longer wait", async () => {
+    const clock = new FakeClock();
+    const rl = limiter(clock, {
+      rateLimitMode: "raise",
+      orderRateLimitPerSecond: 3,
+      orderRateLimitPerMinute: 3,
+    });
+    for (let i = 0; i < 3; i++) await rl.acquire("orders", "PlaceOrder");
+    // Both windows end at the same instant (1 s and 60 s waits differ): the minute's wait is longer.
+    const longer = (await caught(rl.acquire("orders", "CancelOrder"))) as RateLimitError;
+    expect(longer.message).toBe("client-side rate limit for orders (3 per minute)");
+    expect(longer.retryAfter).toBe(60);
+    // Only the second window is full: it is the one named.
+    const second = new FakeClock();
+    const rl2 = limiter(second, { rateLimitMode: "raise", orderRateLimitPerSecond: 3 });
+    for (let i = 0; i < 3; i++) await rl2.acquire("orders", "PlaceOrder");
+    const only = (await caught(rl2.acquire("orders", "CancelOrder"))) as RateLimitError;
+    expect(only.message).toBe("client-side rate limit for orders (3 per second)");
   });
 
   it("a wait exactly equal to the max wait is allowed", async () => {

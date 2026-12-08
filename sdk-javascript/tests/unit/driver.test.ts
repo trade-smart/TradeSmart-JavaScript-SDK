@@ -123,7 +123,7 @@ async function converse(
     client,
     {
       nonce: extra.nonce ?? NONCE,
-      version: "2.2.0",
+      version: "2.3.0",
       environment: "uat",
       capture,
       secrets: extra.secrets ?? [],
@@ -188,7 +188,7 @@ describe("the handshake", () => {
     const run = await converse(w.client, w.capture, []);
     expect(run.hello).toEqual({
       sdk: "javascript",
-      version: "2.2.0",
+      version: "2.3.0",
       environment: "uat",
       client_id: "OFFLINE01",
       run: NONCE,
@@ -204,7 +204,7 @@ describe("the handshake", () => {
     const out: string[] = [];
     const code = await serve(Readable.from([]), { write: (t: string) => out.push(t) }, w.client, {
       nonce: "  ",
-      version: "2.2.0",
+      version: "2.3.0",
       environment: "uat",
       capture: w.capture,
     });
@@ -390,6 +390,19 @@ describe("errors carry the contract name and its fields", () => {
     });
     const error = reply["error"] as Json;
     expect(error["raw"]).toMatchObject({ stat: "Not_Ok", emsg: "RMS:Margin Exceeds" });
+    expect(w.state.requests).toHaveLength(1);
+  });
+
+  it("reports a PriceBandError as OrderRejectedError", async () => {
+    const w = wire();
+    const emsg = "17070: The Price is out of the current LPP range.";
+    w.state.failNext("PlaceOrder", drills.reject(emsg));
+    const reply = await one(w, "place_order", LIMIT_BUY);
+    expect(reply).not.toHaveProperty("result");
+    const error = reply["error"] as Json;
+    expect(error["type"]).toBe("OrderRejectedError");
+    expect(error).toMatchObject({ stat: "Not_Ok", emsg, http_status: 200 });
+    expect(error["raw"]).toMatchObject({ stat: "Not_Ok", emsg });
     expect(w.state.requests).toHaveLength(1);
   });
 
@@ -877,7 +890,7 @@ describe("the protocol loop", () => {
       Readable.from([text.slice(0, 10), text.slice(10, 50), text.slice(50)]),
       { write: (t: string) => out.push(t) },
       client,
-      { nonce: NONCE, version: "2.2.0", environment: "uat", capture: new WireCapture() },
+      { nonce: NONCE, version: "2.3.0", environment: "uat", capture: new WireCapture() },
     );
     expect(code).toBe(0);
     expect(calls).toEqual(["profile", "profile"]);
@@ -935,7 +948,7 @@ describe("the protocol loop", () => {
       Readable.from([request(1, "profile")]),
       { write: (t: string) => out.push(t) },
       client,
-      { nonce: NONCE, version: "2.2.0", environment: "uat", capture: new WireCapture() },
+      { nonce: NONCE, version: "2.3.0", environment: "uat", capture: new WireCapture() },
     );
     expect(code).toBe(1);
     expect(calls).toEqual([]);
@@ -1078,7 +1091,7 @@ describe("the start-up refusal", () => {
       Promise.resolve({
         client: w.client,
         capture: w.capture,
-        version: "2.2.0",
+        version: "2.3.0",
         environment: "uat",
         secrets: [],
         close,
@@ -1302,7 +1315,7 @@ describe("buildFromEnvironment (the program's build path, offline)", () => {
       });
       expect(built.client.clientId).toBe("UAT123");
       expect(built.environment).toBe("uat");
-      expect(built.version).toBe("2.2.0");
+      expect(built.version).toBe("2.3.0");
       expect(built.client.config.baseUrl).toBe(URLS.TRADESMART_ENV_BASE_URL);
       expect(built.secrets).toContain(token);
       expect(built.capture.dispatched).toBe(0); // building sends nothing
@@ -1320,12 +1333,12 @@ describe("buildFromEnvironment (the program's build path, offline)", () => {
     try {
       const file = login(dir, "UAT123", "synthetic-saved-login-token-0043");
       const base = { ...URLS, [NONCE_ENV]: NONCE, TRADESMART_TOKEN_FILE: file, HOME: dir };
-      const fast = await buildFromEnvironment({ ...base, [ORDER_RATE_ENV]: "600" });
-      expect(fast.client.config.orderRateLimitPerMinute).toBe(600);
+      const fast = await buildFromEnvironment({ ...base, [ORDER_RATE_ENV]: "540" });
+      expect(fast.client.config.orderRateLimitPerMinute).toBe(540);
       expect(fast.capture.dispatched).toBe(0);
       await fast.close();
       const plain = await buildFromEnvironment(base);
-      expect(plain.client.config.orderRateLimitPerMinute).toBe(200);
+      expect(plain.client.config.orderRateLimitPerMinute).toBe(600);
       await plain.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

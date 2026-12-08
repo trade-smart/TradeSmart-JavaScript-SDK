@@ -42,9 +42,9 @@ const OPTION_CHAIN_WINDOWS: readonly Window[] = [
   [60, 60_000],
 ];
 
-/** The group name used in messages (§3.4: the orders group is `place_order`). */
+/** The group name used in messages (§3.4: the orders group is `orders`, whatever the call). */
 const GROUP_NAMES: Readonly<Record<RateGroup, string>> = {
-  orders: "place_order",
+  orders: "orders",
   quotes: "quotes",
   tpseries: "tpseries",
   option_chain: "option_chain",

@@ -12,14 +12,17 @@ import {
   type Reply,
   type Scripted,
 } from "../helpers/scripted-client.js";
+import { RateLimitError } from "../../src/errors.js";
 import { loadVector } from "./vectors.js";
 import { JsonNumber } from "../../src/lib/json.js";
 
 interface Input {
   call: string;
+  call_at: JsonNumber;
   closed: boolean;
   invalid_parameters: boolean;
   order_rate_limit_max_wait: JsonNumber;
+  order_rate_limit_per_minute: JsonNumber;
   prior_orders: JsonNumber;
   rate_limit_mode: "wait" | "raise";
   replies: { status?: JsonNumber; body?: string; failure?: string }[];
@@ -28,6 +31,8 @@ interface Input {
 interface Expected {
   error: string | null;
   info: string | null;
+  /** Only on a client-side `RateLimitError` (nothing sent): its exact message. */
+  message?: string;
   requests: JsonNumber;
   warning: string | null;
 }
@@ -59,18 +64,22 @@ describe("outcome_words.json", () => {
         config: {
           rateLimitMode: input.rate_limit_mode,
           orderRateLimitMaxWait: Number(input.order_rate_limit_max_wait.text),
+          orderRateLimitPerMinute: Number(input.order_rate_limit_per_minute.text),
           ...(pool ? POOL_TIMEOUT_CONFIG : {}),
         },
       });
       open.push(s);
-      // The prior orders share one instant with the call (the FakeClock only moves on a sleep).
+      // The prior orders share limiter time 0 (the FakeClock only moves on a sleep); the call runs
+      // at `call_at` seconds, where only the minute window may still be full.
       for (let i = 0; i < prior; i += 1) await invoke(s, "place_order");
+      s.clock.time = Number(input.call_at.text) * 1000;
       const before = s.sends;
       if (input.closed) await s.client.close();
       s.lines.length = 0;
 
       const hold = pool ? s.holdPermit() : null;
       let error: string | null = null;
+      let message: string | undefined;
       try {
         await invoke(s, input.call, {
           invalid: input.invalid_parameters,
@@ -78,6 +87,7 @@ describe("outcome_words.json", () => {
         });
       } catch (e) {
         error = errorName(s, e);
+        message = e instanceof RateLimitError && e.httpStatus === null ? e.message : undefined;
       }
       hold?.release();
       await hold?.done;
@@ -91,6 +101,8 @@ describe("outcome_words.json", () => {
       expect(info[0]?.replace(/ in \d+ ms$/, "") ?? null).toBe(expected.info);
       expect(warning[0] ?? null).toBe(expected.warning);
       expect(error).toBe(expected.error);
+      // The message is pinned on a client-side refusal only (nothing sent); absent otherwise.
+      expect(message).toBe(expected.message);
       expect(s.sends - before).toBe(Number(expected.requests.text));
     });
   }

@@ -10,6 +10,7 @@ import type { Exchange, OrderType, Product, TransactionType, Validity } from "..
 import type { CallSpec } from "../lib/call.js";
 import type { ClassifyResult } from "../lib/classify.js";
 import { JsonNumber } from "../lib/json.js";
+import { rateGroupOf } from "../lib/names.js";
 import { redactedBody } from "../lib/redact.js";
 import { checkParams, checkPriceRules, orderPrice, Validator } from "../lib/validate.js";
 import type { OpenEnum } from "../models/base.js";
@@ -224,7 +225,8 @@ function writeSpec(
     stateChanging: true,
     expect: "object",
     allowEmpty: false,
-    rateGroup: endpoint === "PlaceOrder" ? "orders" : null,
+    // Place, modify, cancel and exit share the orders limit (§3.4).
+    rateGroup: rateGroupOf(endpoint),
     decode,
     ackId: (result) => result.ackId,
     signal,

@@ -319,6 +319,68 @@ try {
 }
 ```
 
+### Price-band refusals
+
+When `placeOrder`, `modifyOrder` or `exitOrder` (and `PlaceMultiOrder` through `request()`) is
+refused because the price is outside the allowed band, the SDK throws `PriceBandError`, a subclass
+of `OrderRejectedError`: code that catches `OrderRejectedError` still catches it. TradeSmart sends
+no error code for this, so the SDK recognises the texts seen in its responses (ASCII letter case
+ignored): the exchange's LPP band (`... out of the current LPP range`, `... IS BEYOND LPP LIMIT`)
+and the circuit limits (`RED:RULE:{Check circuit limit ...}`, `... BEYOND CIRCUIT LIMITS ...`).
+Any other refusal stays `OrderRejectedError`, and the GTT, OCO, iceberg and cancel calls never
+throw `PriceBandError`. A `placeSlicedOrder` slice refused this way is recorded as the result's
+`error`. Like every refusal it is definitive: nothing was placed and nothing is retried.
+_Illustrative: places a real order._
+
+```ts
+import { OrderRejectedError, PriceBandError, TradeSmart } from "tradesmart";
+
+const client = TradeSmart.fromEnv();
+try {
+  await client.placeOrder({
+    exchange: "NFO",
+    tradingsymbol: "NIFTY26DEC26000CE",
+    quantity: 65,
+    transactionType: "SELL",
+    product: "MIS",
+    orderType: "LIMIT",
+    price: "0.10",
+  });
+} catch (error) {
+  if (error instanceof PriceBandError) {
+    console.error("price band:", error.emsg); // LPP band or circuit limit: re-price before sending again
+  } else if (error instanceof OrderRejectedError) {
+    console.error("rejected:", error.emsg); // any other refusal (margin, market closed, ...)
+  } else {
+    throw error;
+  }
+} finally {
+  await client.close();
+}
+```
+
+The same text can also arrive after the order was acknowledged, as the `rejectReason` of a
+`REJECTED` order in the book. `rejectionKind(text)` classifies it: `"price_band"` for a price-band
+text, else `null` (also for `null`, `undefined` or an empty text). _Illustrative:_
+
+```ts
+import { OrderStatus, TradeSmart, rejectionKind } from "tradesmart";
+
+const client = TradeSmart.fromEnv();
+try {
+  for (const order of await client.orders()) {
+    if (
+      order.status === OrderStatus.REJECTED &&
+      rejectionKind(order.rejectReason) === "price_band"
+    ) {
+      console.error(order.orderId, "refused for its price:", order.rejectReason);
+    }
+  }
+} finally {
+  await client.close();
+}
+```
+
 Rules that keep you out of duplicate orders:
 
 1. Never wrap an order call in your own retry loop.
@@ -331,15 +393,28 @@ Rules that keep you out of duplicate orders:
 
 ## Rate limits
 
-TradeSmart documents `PlaceOrder` at 30 per second and 600 per minute, but most client accounts are
+TradeSmart documents order calls at 30 per second and 600 per minute, but most client accounts are
 limited to **10 orders per second**; a higher rate needs an exchange-approved strategy with an algo
 ID. The SDK enforces 10 per second by default, per client, so use one client per account and process.
-The default per-minute cap is **200** per rolling 60 seconds (1 to 600, never below the per-second
-rate). In the default `"wait"` mode an order waits for a free slot for at most
-`orderRateLimitMaxWait` (1 second); if it would have to wait longer it rejects with `RateLimitError`
-and is **not sent**, so a stale order is never placed late. With `rateLimitMode: "raise"` it rejects
-at once. Modify, cancel and the other order calls have no rate limit. Details:
-[Configuration](configuration.md#rate-limits-and-retries).
+
+TradeSmart also enforces a per-minute cap of **600 order calls per user**, and it counts
+**modifications and cancellations too**. The SDK therefore counts `placeOrder`, `modifyOrder`,
+`cancelOrder` and `exitOrder` (and every slice of `placeSlicedOrder`) together, in both the
+per-second and the per-minute window: `orderRateLimitPerMinute` defaults to **600** per rolling 60
+seconds (1 to 600, never below the per-second rate). In the default `"wait"` mode an order call
+waits for a free slot for at most `orderRateLimitMaxWait` (1 second); if it would have to wait
+longer it rejects with `RateLimitError` and is **not sent**, so a stale order is never placed late.
+With `rateLimitMode: "raise"` it rejects at once. The message names the window, for example
+`client-side rate limit for orders (600 per minute)` or `(10 per second)`. If your account is still
+on a lower limit (the server refuses with "... exceeds Limit 200 for user"), lower the setting, for
+example `ClientConfig.create({ orderRateLimitPerMinute: 200 })`. GTT, OCO and iceberg calls are not
+counted. Details: [Configuration](configuration.md#rate-limits-and-retries).
+
+**A cancel can wait or be refused.** Because cancels share the count, a `cancelOrder` (or
+`modifyOrder`, `exitOrder`) in a heavy burst can wait up to `orderRateLimitMaxWait` or reject with
+`RateLimitError` without being sent. Code that cancels in a hurry, such as a risk exit, should catch
+`RateLimitError` on a cancel and send it again after `error.retryAfter` seconds: nothing was sent, so
+sending it again is safe.
 
 ### Algo ID
 
@@ -403,7 +478,8 @@ try {
 Problems that can be found before anything is sent reject first: `RangeError` for the contract, lot
 size, freeze quantity, quantity or slice limits; `RequestValidationError` for a bad order parameter;
 `ConfigurationError` when the rate-limit settings would stop the order part-way; `RateLimitError`
-when the current minute has no room for all the slices. Sending stops at the first failure. A
+when the current minute has no room for all the slices (the places, modifies, cancels and exits
+sent in the last 60 seconds all count). Sending stops at the first failure. A
 definite one comes back as `{ complete: false, error }` with the slices placed so far; an ambiguous
 one rejects with `OrderStatusUnknownError` carrying `slicedResult`; so does an abort after a slice
 was handed over (its `abortReason` holds the signal's reason). An abort before a slice was handed

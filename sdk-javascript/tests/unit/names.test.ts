@@ -62,7 +62,8 @@ describe("canonicalEndpoint", () => {
     expect(canonicalEndpoint("placemultiorder").rateGroup).toBe("orders");
     expect(canonicalEndpoint("getquotesmultiple").rateGroup).toBe("quotes");
     expect(canonicalEndpoint("tpseries").rateGroup).toBe("tpseries");
-    expect(canonicalEndpoint("ModifyOrder").rateGroup).toBeNull();
+    expect(canonicalEndpoint("ModifyOrder").rateGroup).toBe("orders");
+    expect(canonicalEndpoint("modifygttorder").rateGroup).toBeNull();
   });
 
   it("trims whitespace and slashes and rejects anything but ASCII letters", () => {

@@ -21,6 +21,7 @@ const PUBLIC_NAMES = [
   "NotFoundError",
   "OrderRejectedError",
   "OrderStatusUnknownError",
+  "PriceBandError",
   "RateLimitError",
   "RequestTimeoutError",
   "RequestValidationError",
@@ -46,6 +47,7 @@ const PUBLIC_NAMES = [
   "buildAuthorizeUrl",
   "computeChecksum",
   "istDate",
+  "rejectionKind",
   "roundToTick",
 ];
 

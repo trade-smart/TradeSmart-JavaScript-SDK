@@ -7,6 +7,7 @@ export {
   NotFoundError,
   OrderRejectedError,
   OrderStatusUnknownError,
+  PriceBandError,
   RateLimitError,
   RequestTimeoutError,
   RequestValidationError,
@@ -22,6 +23,7 @@ export {
 } from "./errors.js";
 export { Decimal } from "decimal.js";
 export { istDate } from "./lib/time.js";
+export { rejectionKind } from "./lib/rejections.js";
 export {
   Buildup,
   Exchange,

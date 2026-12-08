@@ -20,14 +20,14 @@ interface Expected {
   body?: string;
   endpoint?: string;
   expect?: string;
-  rate_group?: "place_order" | "quotes" | "tpseries" | "option_chain" | null;
+  rate_group?: "orders" | "quotes" | "tpseries" | "option_chain" | null;
   requires_ack_id?: string | null;
   state_changing?: boolean;
   success_stats?: string[];
 }
 
 const RATE_GROUPS = {
-  place_order: "orders",
+  orders: "orders",
   quotes: "quotes",
   tpseries: "tpseries",
   option_chain: "option_chain",

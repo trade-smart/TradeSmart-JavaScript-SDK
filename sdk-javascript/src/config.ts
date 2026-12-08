@@ -24,11 +24,15 @@ export interface ClientConfigInit {
   /** Seconds. */
   backoffCap?: number | undefined;
   rateLimitMode?: "wait" | "raise" | undefined;
-  /** Seconds an order waits for the client-side rate limit before `RateLimitError`. */
+  /** Seconds an order call (place, modify, cancel, exit) waits for the client-side rate limit before `RateLimitError`. */
   orderRateLimitMaxWait?: number | undefined;
-  /** Orders per second, 1 to 30; above 10 only with `algoId`. */
+  /** Order calls (place, modify, cancel, exit) per second, 1 to 30; above 10 only with `algoId`. */
   orderRateLimitPerSecond?: number | undefined;
-  /** Orders per rolling 60 s, 1 to 600, at least `orderRateLimitPerSecond`. */
+  /**
+   * Order calls (place, modify, cancel, exit) per rolling 60 s, 1 to 600, at least
+   * `orderRateLimitPerSecond`; default 600, TradeSmart's limit per user (modifications and
+   * cancellations included). Lower it on an account that is still on a lower limit.
+   */
   orderRateLimitPerMinute?: number | undefined;
   /** Exchange-approved algo ID, sent on every PlaceOrder and ModifyOrder unless the call gives its own. */
   algoId?: string | null | undefined;
@@ -72,7 +76,7 @@ const DEFAULTS = {
   rateLimitMode: "wait",
   orderRateLimitMaxWait: 1,
   orderRateLimitPerSecond: 10,
-  orderRateLimitPerMinute: 200,
+  orderRateLimitPerMinute: 600,
   algoId: null,
   userAgent: `tradesmart-javascript/${VERSION}`,
   logPayloads: false,

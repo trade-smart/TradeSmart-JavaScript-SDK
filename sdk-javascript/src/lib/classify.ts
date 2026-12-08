@@ -9,6 +9,7 @@ import {
   NotFoundError,
   OrderRejectedError,
   OrderStatusUnknownError,
+  PriceBandError,
   RateLimitError,
   ResponseParseError,
   ServerError,
@@ -17,6 +18,7 @@ import {
 import { parseJsonLossless } from "./json.js";
 import { canonicalEndpoint, isFailureWord, isSuccessWord, type EndpointInfo } from "./names.js";
 import { BODY_LIMIT, cleanServerText, redactText, redactedBody } from "./redact.js";
+import { PRICE_BAND, PRICE_BAND_ENDPOINTS, rejectionKind } from "./rejections.js";
 
 /** One response to classify. */
 export interface ClassifyInput {
@@ -284,6 +286,13 @@ export function classifyResponse(r: ClassifyInput): ClassifyResult {
   if (stateChanging) throw unknown(what, parsed);
   throw unexpected(what, parsed);
 
+  /** The refusal class of a state-changing `Not_Ok` (rows 13 and 15): `PriceBandError` on an order endpoint whose text is a price-band one. */
+  function rejection(emsg: string | null): typeof APIError {
+    return PRICE_BAND_ENDPOINTS.has(canonical) && rejectionKind(emsg) === PRICE_BAND
+      ? PriceBandError
+      : OrderRejectedError;
+  }
+
   /** Rows 10-16: a definite failure; the message text is the first non-blank of `keys`. */
   function notOk(
     object: Record<string, unknown>,
@@ -304,11 +313,11 @@ export function classifyResponse(r: ClassifyInput): ClassifyResult {
       cls = RateLimitError;
     } else if (status >= 500) {
       // A JSON Not_Ok is a definitive answer: the order was not accepted.
-      cls = stateChanging ? OrderRejectedError : ServerError;
+      cls = stateChanging ? rejection(emsg) : ServerError;
     } else if (status === 404) {
       cls = NotFoundError;
     } else if (stateChanging) {
-      cls = OrderRejectedError;
+      cls = rejection(emsg);
     } else {
       cls = APIError;
     }

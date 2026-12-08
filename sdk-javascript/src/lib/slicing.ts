@@ -236,7 +236,7 @@ export function checkOrderRoom(wait: number, config: ClientConfig): void {
   if (wait <= 0) return;
   if (config.rateLimitMode === "raise" || wait > config.orderRateLimitMaxWait) {
     throw new RateLimitError(
-      `client-side rate limit for place_order (${String(config.orderRateLimitPerMinute)} per minute)`,
+      `client-side rate limit for orders (${String(config.orderRateLimitPerMinute)} per minute)`,
       { endpoint: "PlaceOrder", httpStatus: null, retryAfter: wait },
     );
   }

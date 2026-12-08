@@ -19,6 +19,7 @@ TradeSmartError
     ├── NotFoundError             HTTP 404
     ├── ServerError               HTTP 5xx on a read
     └── OrderRejectedError        Not_Ok on a write: the request was not accepted
+        └── PriceBandError        the refusal text is an observed price-band one (LPP band, circuit limit)
 ```
 
 A bad argument that is a programming error rather than a data problem, such as an option name the
@@ -37,6 +38,7 @@ import {
   AuthenticationError,
   OrderRejectedError,
   OrderStatusUnknownError,
+  PriceBandError,
   RateLimitError,
   RequestValidationError,
   TradeSmart,
@@ -54,6 +56,8 @@ try {
     console.error("Log in again"); // checked before RateLimitError and APIError: it is a subclass
   } else if (error instanceof RateLimitError) {
     console.error(`Wait ${String(error.retryAfter ?? "a moment")} seconds`);
+  } else if (error instanceof PriceBandError) {
+    console.error("price band:", error.emsg); // LPP band or circuit limit: re-price (checked before its parent)
   } else if (error instanceof OrderRejectedError) {
     console.error(error.emsg); // a definite refusal of a write
   } else if (error instanceof OrderStatusUnknownError) {
@@ -71,6 +75,8 @@ try {
   await client.close();
 }
 ```
+
+Match with `instanceof OrderRejectedError`, not `error.name`: a price-band refusal's `name` is `"PriceBandError"`.
 
 ## What each error carries
 
@@ -156,16 +162,17 @@ items in order.
 
 ### Orders
 
-| Symptom                                                                                   | Cause and fix                                                                                                                                                                                                                                   |
-| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RequestValidationError`                                                                  | The order broke a rule; nothing was sent. `error.errors` lists the wire keys. See [validation](orders.md#validation-before-sending)                                                                                                             |
-| `TypeError` about an unknown option                                                       | A property name the SDK does not know (a typo). Nothing was sent                                                                                                                                                                                |
-| `OrderRejectedError`                                                                      | TradeSmart or the exchange refused the request; read `error.emsg` (insufficient funds, price outside the band, market closed, MARKET not allowed for API orders). Retrying will not help                                                        |
-| `OrderStatusUnknownError`                                                                 | The request may or may not have reached the exchange. **Do not resend.** Find the order by its tag in `orders()` (a GTT or OCO write: in `pendingGtts()`)                                                                                       |
-| `OrderRejectedError` `Invalid Oi` on `modifyGtt`, `cancelGtt`, `modifyOco` or `cancelOco` | Seen on TradeSmart's test environment when the alert was already cancelled (or no longer exists). The SDK treats it as a refusal (`OrderRejectedError`) on a modify or cancel. Read `pendingGtts()` and `triggeredGtts()` for its current state |
-| `RateLimitError` with `httpStatus` `null`                                                 | The SDK's own limiter: an order would have waited more than 1 s, or `rateLimitMode` is `"raise"`. Nothing was sent; wait `retryAfter` seconds                                                                                                   |
-| The order is `REJECTED` although `placeOrder()` returned an id                            | `placeOrder()` only confirms that TradeSmart accepted the request; the exchange or risk checks can still reject it. Read `rejectReason`                                                                                                         |
-| A symbol such as `M&M-EQ`                                                                 | Pass it unescaped; the SDK encodes `&`, `+` and `%`                                                                                                                                                                                             |
+| Symptom                                                                                   | Cause and fix                                                                                                                                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `RequestValidationError`                                                                  | The order broke a rule; nothing was sent. `error.errors` lists the wire keys. See [validation](orders.md#validation-before-sending)                                                                                                                                                                                |
+| `TypeError` about an unknown option                                                       | A property name the SDK does not know (a typo). Nothing was sent                                                                                                                                                                                                                                                   |
+| `OrderRejectedError`                                                                      | TradeSmart or the exchange refused the request; read `error.emsg` (insufficient funds, price outside the band, market closed, MARKET not allowed for API orders). Retrying will not help                                                                                                                           |
+| `PriceBandError` (an `OrderRejectedError`)                                                | `placeOrder`, `modifyOrder` or `exitOrder` (and `PlaceMultiOrder` through `request()`) was refused with an observed price-band text: the exchange's LPP band or a circuit limit (`rejectionKind`, ASCII letter case ignored). Re-price before sending again. Never raised by the GTT, OCO, iceberg or cancel calls |
+| `OrderStatusUnknownError`                                                                 | The request may or may not have reached the exchange. **Do not resend.** Find the order by its tag in `orders()` (a GTT or OCO write: in `pendingGtts()`)                                                                                                                                                          |
+| `OrderRejectedError` `Invalid Oi` on `modifyGtt`, `cancelGtt`, `modifyOco` or `cancelOco` | Seen on TradeSmart's test environment when the alert was already cancelled (or no longer exists). The SDK treats it as a refusal (`OrderRejectedError`) on a modify or cancel. Read `pendingGtts()` and `triggeredGtts()` for its current state                                                                    |
+| `RateLimitError` with `httpStatus` `null`                                                 | The SDK's own limiter: an order call (a cancel too) would have waited more than 1 s, or `rateLimitMode` is `"raise"`. Nothing was sent; wait `retryAfter` seconds                                                                                                                                                  |
+| The order is `REJECTED` although `placeOrder()` returned an id                            | `placeOrder()` only confirms that TradeSmart accepted the request; the exchange or risk checks can still reject it. Read `rejectReason`                                                                                                                                                                            |
+| A symbol such as `M&M-EQ`                                                                 | Pass it unescaped; the SDK encodes `&`, `+` and `%`                                                                                                                                                                                                                                                                |
 
 ### Market data
 

@@ -4,6 +4,49 @@ All notable changes to the `tradesmart` JavaScript and TypeScript SDK are docume
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.3.0] — 2026-12-08
+
+Default `User-Agent`: `tradesmart-javascript/2.3.0`. A minor release: the client-side order rate
+limit follows TradeSmart's new limit of 600 order calls per user per minute, modifications and
+cancellations included; and typed price-band refusals (`PriceBandError`, `rejectionKind`).
+
+### Added
+
+- **`PriceBandError` and `rejectionKind()`.** A `placeOrder`, `modifyOrder` or `exitOrder` (and
+  `PlaceMultiOrder` through `request()`) refused with an observed price-band text now throws
+  `PriceBandError`, a subclass of `OrderRejectedError` with the same fields, so existing
+  `instanceof OrderRejectedError` code still catches it: the exchange's LPP band (`... out of the
+current LPP range`, `... IS BEYOND LPP LIMIT`) or a circuit limit (`RED:RULE:{Check circuit
+limit ...}`, `... BEYOND CIRCUIT LIMITS ...`), ASCII letter case ignored. A `placeSlicedOrder`
+  slice refused this way records it as the result's `error`. GTT, OCO, iceberg and cancel refusals
+  stay `OrderRejectedError`; nothing is retried. Match rejections with `instanceof OrderRejectedError`,
+  not `error.name`: a price-band refusal's `name` is `"PriceBandError"`. `rejectionKind(text)` returns `"price_band"` for
+  such a text, else `null`, for an order-book `rejectReason` or any message.
+
+### Changed
+
+- **`orderRateLimitPerMinute` defaults to 600** (was 200). TradeSmart now allows 600 order calls
+  per user per minute (the documented figure; production enforced 200 until 5 Dec 2026). The range
+  is unchanged (1 to 600, never below `orderRateLimitPerSecond`); an account still on a lower limit
+  can lower it, for example `ClientConfig.create({ orderRateLimitPerMinute: 200 })`.
+- **`modifyOrder`, `cancelOrder` and `exitOrder` now count toward the order rate limit**, with
+  `placeOrder` (every `placeSlicedOrder` slice) and `PlaceMultiOrder`, in both windows: 10 per
+  second by default (`orderRateLimitPerSecond`) and 600 per minute. TradeSmart counts modifications
+  and cancellations in its limit too. `request()` with `ModifyOrder`, `CancelOrder` or
+  `ExitSNOOrder` (any letter case) counts the same way. GTT, OCO and iceberg calls are still not
+  counted.
+- **A cancel can now wait or reject with `RateLimitError`.** In a heavy burst a `cancelOrder` (or
+  `modifyOrder`, `exitOrder`) waits up to `orderRateLimitMaxWait` (1 s) for a free slot, or rejects
+  with `RateLimitError` (with `retryAfter`) in `"raise"` mode or when the wait would be longer;
+  nothing is sent then, so sending it again later is safe. Code that cancels in a hurry should
+  catch it.
+- `placeSlicedOrder`'s up-front check of the minute's room counts the modifies, cancels and exits
+  already sent in the rolling 60 s.
+- The rate limit message names the group `orders` instead of `place_order`, whatever the call:
+  `client-side rate limit for orders (600 per minute)` or `(10 per second)`. Only the message text
+  changes; the error type and its fields (`endpoint`, `retryAfter`, `httpStatus`) do not. When both
+  windows are full, the message names the window with the longer wait (the per-second one on a tie).
+
 ## [2.2.0] — 2026-11-30
 
 ### Added

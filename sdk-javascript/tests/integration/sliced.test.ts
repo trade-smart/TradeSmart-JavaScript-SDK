@@ -11,6 +11,7 @@ import type { ClientConfigInit } from "../../src/config.js";
 import {
   ConfigurationError,
   OrderRejectedError,
+  PriceBandError,
   OrderStatusUnknownError,
   RateLimitError,
   RequestValidationError,
@@ -93,6 +94,15 @@ const orderBodies = (s: Scripted): Record<string, string>[] =>
 const placeCount = (s: Scripted): number => s.paths.filter((p) => p.endsWith("/PlaceOrder")).length;
 const summary = (lines: LogLine[]): LogLine[] =>
   lines.filter((l) => l.msg.startsWith("place_sliced_order"));
+/** 25 a second, so that 600 orders fit in 24 s: the minute window, not the second, is the limit. */
+const MINUTE_CONFIG: ClientConfigInit = { orderRateLimitPerSecond: 30, algoId: "ALGO1" };
+/** Take `n` order slots, 40 ms apart, from the client's own limiter. */
+async function fillMinute(s: Scripted, n: number): Promise<void> {
+  for (let i = 0; i < n; i += 1) {
+    await s.ctx.limiter.acquire("orders", "PlaceOrder");
+    s.clock.time += 40;
+  }
+}
 async function failure(p: Promise<unknown>): Promise<unknown> {
   return p.then(
     () => null,
@@ -176,10 +186,32 @@ describe("placeSlicedOrder: stop rules", () => {
     expect(result.unsentQuantity).toBe(3965 - 1755);
     expect(result.sliceQuantities).toEqual([1755, 1755, 455]);
     expect(result.error).toBeInstanceOf(OrderRejectedError);
+    expect((result.error as Error).name).toBe("OrderRejectedError");
     const line = summary(s.lines)[0];
     expect(line?.level).toBe("warn");
     expect(line?.msg).toBe(
       "place_sliced_order stopped (OrderRejectedError): 1/3 slices placed, quantity 1755 placed, 2210 unsent",
+    );
+  });
+
+  it("priceBandSliceRecorded: a price-band refusal on slice 2 is recorded as a PriceBandError", async () => {
+    const s = sliced([
+      NIFTY_INFO,
+      ack(1),
+      { body: '{"stat":"Not_Ok","emsg":"17070: The Price is out of the current LPP range."}' },
+      ack(3),
+    ]);
+    const result = await s.client.placeSlicedOrder(ORDER);
+    expect(placeCount(s)).toBe(2);
+    expect(result.complete).toBe(false);
+    expect(result.error).toBeInstanceOf(PriceBandError);
+    expect(result.error).toBeInstanceOf(OrderRejectedError);
+    expect(result.sliceQuantities).toEqual([1755, 1755, 455]);
+    expect(orderBodies(s).map((b) => b["qty"])).toEqual(["1755", "1755"]);
+    expect(result.placedQuantity).toBe(1755);
+    expect(result.unsentQuantity).toBe(3965 - 1755);
+    expect(summary(s.lines)[0]?.msg).toBe(
+      "place_sliced_order stopped (PriceBandError): 1/3 slices placed, quantity 1755 placed, 2210 unsent",
     );
   });
 
@@ -229,7 +261,7 @@ describe("placeSlicedOrder: stop rules", () => {
       if (group === "orders") calls += 1;
       if (calls === 2) {
         return Promise.reject(
-          new RateLimitError("client-side rate limit for place_order (10 per second)", {
+          new RateLimitError("client-side rate limit for orders (10 per second)", {
             endpoint: "PlaceOrder",
             httpStatus: null,
             retryAfter: 2,
@@ -531,36 +563,52 @@ describe("placeSlicedOrder: refused before anything is sent", () => {
   });
 
   it("not enough room in the current minute is a RateLimitError naming the minute window, with retry_after", async () => {
-    const s = sliced([NIFTY_INFO]);
-    for (let i = 0; i < 199; i++) {
-      await s.ctx.limiter.acquire("orders", "PlaceOrder");
-      s.clock.time += 150;
-    }
+    const s = sliced([NIFTY_INFO], MINUTE_CONFIG);
+    await fillMinute(s, 598); // 598 + 3 slices > 600
     const error = (await refused(s, ORDER, RateLimitError)) as RateLimitError;
-    expect(error.message).toBe("client-side rate limit for place_order (200 per minute)");
+    expect(error.message).toBe("client-side rate limit for orders (600 per minute)");
     expect(error.endpoint).toBe("PlaceOrder");
     expect(error.httpStatus).toBeNull();
     expect(error.retryAfter).not.toBeNull();
     expect(error.retryAfter as number).toBeGreaterThan(1);
   });
 
-  it("room that frees within the max wait is waited for, not refused", async () => {
-    const s = sliced([NIFTY_INFO, ack(1), ack(2), ack(3)], { orderRateLimitMaxWait: 60 });
-    for (let i = 0; i < 199; i++) {
-      await s.ctx.limiter.acquire("orders", "PlaceOrder");
-      s.clock.time += 150;
+  it("upFrontRoomCountsCancels", async () => {
+    // Cancels share the orders window (contract 3.4): 590 cancels leave 10 slots of 600, so a
+    // 20-slice order is refused before its first slice.
+    const cancelAck: Reply = { body: '{"stat":"Ok","request_time":"10:00:00 05-12-2026"}' };
+    const s = sliced([...Array.from({ length: 590 }, () => cancelAck), NIFTY_INFO]);
+    for (let i = 0; i < 590; i += 1) {
+      s.clock.time = Math.floor(i / 10) * 1000 + (i % 10) * 50; // 10 a second, in each second's first half
+      await s.client.cancelOrder("26120500000001");
     }
+    s.clock.time = 58_500; // 10 cancels must leave the minute; the 10th leaves at 60.45 s: 1.95 s > 1 s
+    const error = (await refused(
+      s,
+      { ...ORDER, quantity: 20 * 1755 },
+      RateLimitError,
+    )) as RateLimitError;
+    expect(error.message).toBe("client-side rate limit for orders (600 per minute)");
+    expect(error.retryAfter).toBeCloseTo(1.95, 2);
+    expect(error.endpoint).toBe("PlaceOrder");
+    expect(s.paths.filter((p) => p.endsWith("/CancelOrder"))).toHaveLength(590);
+    expect(placeCount(s)).toBe(0);
+  });
+
+  it("room that frees within the max wait is waited for, not refused", async () => {
+    const s = sliced([NIFTY_INFO, ack(1), ack(2), ack(3)], {
+      ...MINUTE_CONFIG,
+      orderRateLimitMaxWait: 60,
+    });
+    await fillMinute(s, 598);
     const result = await s.client.placeSlicedOrder(ORDER);
     expect(result.complete).toBe(true);
     expect(placeCount(s)).toBe(3);
   });
 
   it("raise mode with no room in the minute is a RateLimitError", async () => {
-    const s = sliced([NIFTY_INFO], { rateLimitMode: "raise" });
-    for (let i = 0; i < 199; i++) {
-      await s.ctx.limiter.acquire("orders", "PlaceOrder");
-      s.clock.time += 150;
-    }
+    const s = sliced([NIFTY_INFO], { ...MINUTE_CONFIG, rateLimitMode: "raise" });
+    await fillMinute(s, 598);
     await refused(s, ORDER, RateLimitError);
   });
 
