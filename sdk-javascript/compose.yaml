@@ -32,6 +32,7 @@ x-live-env: &live-env
   - TRADESMART_APP_KEY
   - TRADESMART_SECRET_KEY
   - TRADESMART_BASE_URL
+  # TRADESMART_ENV* belong to the live-test tooling and are unrelated to TRADESMART_ENVIRONMENT.
   - TRADESMART_ENV
   - TRADESMART_ENV_BASE_URL
   - TRADESMART_ENV_WS_URL
@@ -82,12 +83,47 @@ services:
 
   # Browser login from Docker with an automatic redirect (builds dist/ first; run `npm ci` once):
   #   docker compose run --rm --service-ports login --client-id <ID>
+  #   docker compose run --rm --service-ports login --sandbox --client-id <SANDBOX_ID>   # the sandbox
   # The port is published on the host's loopback only (never 0.0.0.0); the redirect URL
   # registered with TradeSmart stays http://127.0.0.1:8080/callback. The login is saved in the
   # tradesmart-login volume, shared with the Python SDK's compose project.
   login:
     <<: *sdk
-    environment: *live-env
+    # Its own list (it replaces the shared one, so every shared name is repeated here), plus the
+    # environment switch and the sandbox login values. No other service gets those. A token-file
+    # variable names a path inside the container, so TRADESMART_SANDBOX_TOKEN_FILE is not passed.
+    environment:
+      - TRADESMART_LIVE_TESTS
+      - TRADESMART_LIVE_ORDER_TESTS
+      - TRADESMART_LIVE_ORDER_ACCOUNT
+      - TRADESMART_LIVE_ORDER_OUTSIDE_HOURS
+      - TRADESMART_LIVE_ORDER_FUNDED
+      - TRADESMART_LIVE_ORDER_FILLS
+      - TRADESMART_LIVE_ORDER_MAX_BALANCE
+      - TRADESMART_LIVE_ORDER_UAT_IGNORE_OPEN
+      - TRADESMART_LIVE_ORDER_UAT_MATRIX
+      - TRADESMART_UAT_RUN_ID
+      - TRADESMART_LIVE_MOCK_SESSION
+      - TRADESMART_LIVE_MOCK_CONFIRM
+      - TRADESMART_CLIENT_ID
+      - TRADESMART_ACCESS_TOKEN
+      - TRADESMART_APP_KEY
+      - TRADESMART_SECRET_KEY
+      - TRADESMART_BASE_URL
+      # TRADESMART_ENV* belong to the live-test tooling and are unrelated to TRADESMART_ENVIRONMENT.
+      - TRADESMART_ENV
+      - TRADESMART_ENV_BASE_URL
+      - TRADESMART_ENV_WS_URL
+      - TRADESMART_ENV_AUTHORIZE_URL
+      - TRADESMART_ENV_SCRIPT_MASTER_URL
+      - TRADESMART_ENV_APP_KEY
+      - TRADESMART_ENV_SECRET_KEY
+      - TRADESMART_TOKEN_FILE
+      - TRADESMART_ENVIRONMENT
+      - TRADESMART_SANDBOX_CLIENT_ID
+      - TRADESMART_SANDBOX_APP_KEY
+      - TRADESMART_SANDBOX_SECRET_KEY
+      - TRADESMART_SANDBOX_ACCESS_TOKEN
     build:
       context: .
       args:

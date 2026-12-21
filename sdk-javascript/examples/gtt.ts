@@ -10,6 +10,10 @@
 //
 //   node gtt.ts                                      # dry run
 //   node gtt.ts --i-understand-this-places-a-real-gtt
+//
+// Try it in the sandbox first (TradeSmart's test environment, not your live account): run
+// `npx tradesmart login --sandbox` once, then run the script with TRADESMART_ENVIRONMENT=sandbox set in
+// the same shell (see docs/sandbox.md). The first line it prints names the environment.
 import { randomBytes } from "node:crypto";
 import {
   Exchange,
@@ -27,6 +31,8 @@ const live = process.argv.includes(LIVE_FLAG);
 const SYMBOL = "ITC-EQ";
 
 const client = TradeSmart.fromEnv();
+// Before anything is sent: which account the order goes to.
+console.log(`Environment: ${client.environment} (REST ${client.config.baseUrl})`);
 try {
   const match = (await client.searchInstruments("ITC")).find(
     (m) => m.exchange === Exchange.NSE && m.tradingsymbol === SYMBOL,

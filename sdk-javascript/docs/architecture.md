@@ -19,6 +19,9 @@ the reference implementation, and this SDK passes the same conformance vectors.
 5. **Four runtime dependencies:** `decimal.js`, `undici` (HTTP), `ws` (WebSocket) and `fflate` (unzip
    the script master).
 
+`ClientConfig.environment` is resolved once when a client or stream is built: addresses, variables and token
+file ([The sandbox](sandbox.md)).
+
 ## Layers
 
 ```
@@ -41,7 +44,7 @@ Your code
 | `src/transport/`                                              | undici: connection pool, timeouts, no redirects, mapping of undici failures to the contract's failure kinds                                                                  |
 | `src/instruments/`                                            | The script master: download, freshness, unzip, parse, row cache                                                                                                              |
 | `src/stream/`                                                 | `TradeSmartStream`: protocol, state machine, delivery, backlog                                                                                                               |
-| `src/token-store/`                                            | The saved login shared with the Python SDK                                                                                                                                   |
+| `src/token-store/`                                            | The saved login shared with every TradeSmart SDK                                                                                                                             |
 | `src/config.ts`, `src/errors.ts`, `src/auth.ts`, `src/env.ts` | Settings, the error tree, the login helpers, `fromEnv`                                                                                                                       |
 
 ## Data flow of a REST call
@@ -91,5 +94,5 @@ position updates never are.
 
 ## Other languages
 
-`sdk-javascript/` and `sdk-python/` implement the same contract. A new language starts from
+The Python, JavaScript, Java, .NET, Go and Rust SDKs implement the same contract. A new language starts from
 `specifications/new-language-sdk.md`.

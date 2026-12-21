@@ -46,7 +46,7 @@ describe("resolveFromEnv", () => {
     expect(r.clientId).toBe("XYZ");
     expect(r.token).toBe("tok");
     expect(r.tokenFile).toBe(file);
-    expect(r.missingTokenReason).toBeNull();
+    expect(r.missingToken).toBeNull();
   });
 
   it("a token without a client id is a ConfigurationError, even with a saved login", () => {
@@ -120,7 +120,7 @@ describe("resolveFromEnv", () => {
     expect(r.token).toBeNull();
     expect(r.appKey).toBe("APP");
     expect(r.secretKey).toBe("SEC");
-    expect(r.missingTokenReason).toMatch(/expired/);
+    expect(r.missingToken?.problem).toMatch(/expired/);
   });
 
   it("checkTokenExpiry false keeps an expired saved login", () => {

@@ -139,6 +139,30 @@ describe("RateLimiter", () => {
     expect(err.message).toBe("client-side rate limit for tpseries (100 per second)");
   });
 
+  it("tpseries allows 500 per minute, the 501st is refused", async () => {
+    const clock = new FakeClock();
+    const rl = limiter(clock, { rateLimitMode: "raise" });
+    for (let i = 0; i < 500; i++) {
+      await rl.acquire("tpseries", "TPSeries");
+      clock.time += 100; // 10 per second never trips the 100 per second window; 500 calls span 50 s
+    }
+    const err = (await caught(rl.acquire("tpseries", "TPSeries"))) as RateLimitError;
+    expect(err).toBeInstanceOf(RateLimitError);
+    expect(err.message).toBe("client-side rate limit for tpseries (500 per minute)");
+  });
+
+  it("quotes allow 1000 per minute, the 1001st is refused", async () => {
+    const clock = new FakeClock();
+    const rl = limiter(clock, { rateLimitMode: "raise" });
+    for (let i = 0; i < 1000; i++) {
+      await rl.acquire("quotes", "GetQuotes");
+      clock.time += 50; // 20 per second; 1000 calls span 50 s
+    }
+    const err = (await caught(rl.acquire("quotes", "GetQuotes"))) as RateLimitError;
+    expect(err).toBeInstanceOf(RateLimitError);
+    expect(err.message).toBe("client-side rate limit for quotes (1000 per minute)");
+  });
+
   it("a group without limits passes", async () => {
     const clock = new FakeClock();
     const rl = limiter(clock);

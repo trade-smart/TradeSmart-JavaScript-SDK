@@ -3,7 +3,9 @@
 // check, rate limit, abort check, build (body bytes and headers), send, classify, decode. Reads
 // are retried; state-changing calls are sent at most once. Order calls get one outcome line.
 import type { ClientConfig } from "../config.js";
+import { authNote } from "../environments.js";
 import {
+  AuthenticationError,
   ConfigurationError,
   OrderStatusUnknownError,
   RateLimitError,
@@ -164,15 +166,24 @@ async function run<T>(ctx: CallContext, spec: CallSpec<T>, progress: Progress): 
         },
       );
       logResponse(ctx, spec, response.status, response.bodyText, progress.sentAt);
-      const classified = classifyResponse({
-        endpoint: spec.endpoint,
-        httpStatus: response.status,
-        bodyText: response.bodyText,
-        stateChanging: spec.stateChanging,
-        expect: spec.expect,
-        allowEmpty: spec.allowEmpty,
-        retryAfter: parseRetryAfter(response.headers["retry-after"] ?? null, new Date()),
-      });
+      let classified: ClassifyResult;
+      try {
+        classified = classifyResponse({
+          endpoint: spec.endpoint,
+          httpStatus: response.status,
+          bodyText: response.bodyText,
+          stateChanging: spec.stateChanging,
+          expect: spec.expect,
+          allowEmpty: spec.allowEmpty,
+          retryAfter: parseRetryAfter(response.headers["retry-after"] ?? null, new Date()),
+        });
+      } catch (refused) {
+        // An authentication refusal the server sent names this client's environment and host (§4.2).
+        if (refused instanceof AuthenticationError) {
+          refused.message += authNote(ctx.config, "client");
+        }
+        throw refused;
+      }
       return spec.decode(classified);
     } catch (caught) {
       if (isAbort(signal, caught)) {

@@ -27,6 +27,7 @@ const DOC_FILES = [
   "logging.md",
   "orders.md",
   "reference.md",
+  "sandbox.md",
   "stream.md",
   "testing.md",
 ].map((name) => `docs/${name}`);
@@ -44,6 +45,7 @@ const EXAMPLE_FILES = [
   "greeks.ts",
   "analytics.ts",
   "offline-broker-test.ts",
+  "sandbox-check.ts",
   "commonjs-require.cjs",
 ].map((name) => `examples/${name}`);
 
@@ -286,6 +288,23 @@ describe("examples", () => {
       const text = read(rel);
       expect(text, rel).toMatch(/test account/i);
       expect(text, rel).not.toMatch(/OrderType\.MARKET|["']MKT["']/);
+    }
+  });
+
+  it("the order examples say how to run in the sandbox and print the environment before placing", () => {
+    for (const rel of [
+      "examples/place-and-cancel-test-account.ts",
+      "examples/sliced-order.ts",
+      "examples/gtt.ts",
+      "examples/oco-exit.ts",
+    ]) {
+      const text = read(rel);
+      expect(text, rel).toMatch(/TRADESMART_ENVIRONMENT=sandbox/);
+      expect(text, rel).toMatch(/docs\/sandbox\.md/);
+      // oco-exit.ts runs against the offline broker only.
+      if (rel !== "examples/oco-exit.ts") {
+        expect(text, rel).toMatch(/Environment: \$\{client\.environment\}/);
+      }
     }
   });
 });

@@ -928,6 +928,8 @@ export function planEnvironment(env: Env, store: TokenStore): EnvironmentPlan {
   // Only the harness sets it (the owner's mock-only rate switch); unset, the SDK default stands.
   const limits: ClientConfigInit = rate === undefined ? {} : { orderRateLimitPerMinute: rate };
   const planned: Record<string, string | undefined> = { ...env };
+  // The sandbox switch never steers the driver: it keeps the UAT tooling's own rules.
+  delete planned["TRADESMART_ENVIRONMENT"];
   if (name === PRODUCTION) {
     const base = value(env, "TRADESMART_BASE_URL");
     return { name, config: { ...(base === "" ? {} : { baseUrl: base }), ...limits }, env: planned };

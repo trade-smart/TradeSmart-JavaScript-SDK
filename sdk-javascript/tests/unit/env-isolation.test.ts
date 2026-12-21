@@ -9,7 +9,21 @@ describe("isolateEnv", () => {
       PATH: "/bin",
     };
     expect(isolateEnv(env, "/tmp/iso")).toBe(true);
-    expect(Object.keys(env).sort()).toEqual(["PATH", "TRADESMART_TOKEN_FILE"]);
+    expect(Object.keys(env).sort()).toEqual([
+      "APPDATA",
+      "HOME",
+      "PATH",
+      "TRADESMART_SANDBOX_TOKEN_FILE",
+      "TRADESMART_TOKEN_FILE",
+      "USERPROFILE",
+      "XDG_CONFIG_HOME",
+    ]);
+    // The per-user default folder too: a production `fromEnv` looks for the default sandbox login
+    // there (existence only), so a real one never changes a test's message.
+    for (const name of ["APPDATA", "HOME", "USERPROFILE", "XDG_CONFIG_HOME"]) {
+      expect(env[name]).toBe("/tmp/iso");
+    }
+    expect(env["TRADESMART_SANDBOX_TOKEN_FILE"]).toMatch(/iso[\\/]sandbox-token\.json$/);
     expect(env["TRADESMART_TOKEN_FILE"]).toMatch(/iso[\\/]token\.json$/);
   });
 

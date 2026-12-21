@@ -12,14 +12,21 @@ One class serves both calling styles: **callbacks** in the constructor options, 
 A stream logs in with your **Client ID** and **access token**. Three ways to give it them:
 
 - **`TradeSmartStream.fromEnv(options)`** uses `TRADESMART_CLIENT_ID` with `TRADESMART_ACCESS_TOKEN`
-  when set, else the saved login (see [Getting started](getting-started.md#3-log-in-once-a-day)).
+  when set, else the saved login (see [Getting started](getting-started.md#3-log-in-once-a-day)). Its
+  environment is the options' `config.environment`, else `TRADESMART_ENVIRONMENT`, else production; in the
+  [sandbox](sandbox.md) it reads `TRADESMART_SANDBOX_CLIENT_ID`, `TRADESMART_SANDBOX_ACCESS_TOKEN` and
+  `sandbox-token.json` instead. It never follows a client you built: for a sandbox stream next to a sandbox
+  client, use `fromClient` or pass the same config.
   `TRADESMART_APP_KEY` is ignored: a stream cannot log in by itself. Without a usable login it throws
   `ConfigurationError` (`AuthenticationError` for an expired saved login).
 - **`TradeSmartStream.fromClient(client, options)`** takes the client id, current token and
-  configuration of a `TradeSmart` you already have. Nothing is sent. It throws `AuthenticationError`
-  when the client has no token or its token has expired.
+  configuration of a `TradeSmart` you already have. Nothing is sent. The stream takes the client's environment:
+  a sandbox client gives a sandbox stream. A config in `options` that names the other environment is a
+  `ConfigurationError` (`... leave environment unset in the stream's config (or pass no config) and the stream
+takes the client's`). It throws `AuthenticationError` when the client has no token or its token has expired.
 - **The constructor**: `new TradeSmartStream(clientId, accessToken, options)` with a token string or
-  the `AccessToken` returned by `generateSession()`.
+  the `AccessToken` returned by `generateSession()`. It never reads `TRADESMART_ENVIRONMENT`: it is a production
+  stream unless `options.config` sets `environment: "sandbox"`.
 
 An `AccessToken` is checked against its 06:00 IST expiry before connecting (switch it off with
 `checkTokenExpiry: false`). A plain string token is not checked locally; the server refuses an
@@ -32,6 +39,19 @@ either. The exchange may be in any case (`"nse|22"` is sent as `"NSE|22"`); an i
 `RequestValidationError`. Find tokens with `client.searchInstruments()` or the script master
 ([Instruments](instruments.md)). At most **1,000** touchline and depth subscriptions per connection;
 more throws `SubscriptionLimitError` before anything is sent.
+
+**Use one stream per login.** TradeSmart keeps only the newest stream connection of a login: when a
+second one opens, in the same program or in another, the server closes the first. Both streams then
+reconnect and close each other again and again, and each misses updates meanwhile. Run one stream and
+share its data. The 1,000 subscriptions are therefore in practice the limit of the whole login. The
+sign is this warning of your logger, repeated:
+
+```text
+WebSocket connection closed by the server (code 1000); reconnecting. If this repeats, another stream is probably using this login: TradeSmart keeps only the newest stream connection of a login
+```
+
+No log line appears until you set up logging ([Logging](logging.md)); without it, the sign is a reconnect
+count (`stream.reconnectCount`) that keeps rising.
 
 ## Callbacks
 
@@ -183,7 +203,7 @@ await stream.close();
 | Heartbeat     | Sent every `heartbeatInterval` (30 s). No frame at all for 2 x `heartbeatInterval` (60 s by default): the connection is treated as dead and the stream reconnects.                                                                                          |
 | Reconnect     | Exponential backoff with jitter (1 s base, 60 s cap), at most `reconnectMaxAttempts` (20; `null` is unlimited). Exhausted: a terminal `NetworkError`.                                                                                                       |
 | Restore       | After every re-login all subscriptions are sent again, once.                                                                                                                                                                                                |
-| Login refused | `AuthenticationError`, terminal and never retried (for example an expired token). Log in again and create a new stream.                                                                                                                                     |
+| Login refused | `AuthenticationError` (its message ends with `(this stream: <environment>, <host>)`), terminal and never retried (for example an expired token). Log in again and create a new stream.                                                                      |
 | Token expiry  | With an `AccessToken`, the 06:00 IST expiry is checked before connecting and before every reconnect attempt. A connected stream is not ended at 06:00 by the SDK.                                                                                           |
 | Close         | The closing handshake waits at most 2 s; a server that does not answer is then disconnected.                                                                                                                                                                |
 | States        | `stream.state`: `DISCONNECTED`, `CONNECTING`, `AUTHENTICATING`, `CONNECTED`, `RECONNECTING`, `CLOSED` (the `StreamState` constants).                                                                                                                        |

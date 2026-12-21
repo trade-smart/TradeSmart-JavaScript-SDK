@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { browserCommand } from "../../src/cli/browser.js";
-import { commandArg, envHints, powershellQuote, quotedArg } from "../../src/cli/login.js";
+import type { CliIo } from "../../src/cli/io.js";
+import {
+  backticked,
+  commandArg,
+  envHints,
+  forgetCommand,
+  pathArg,
+  powershellQuote,
+  quotedArg,
+} from "../../src/cli/login.js";
 
 const URL_OK = "https://auth.example.test/authorize?client_id=abc%2Fdef";
 
@@ -59,5 +68,44 @@ describe("shell hints", () => {
     expect(quotedArg("TEST-123_a.b", "linux")).toBe("TEST-123_a.b");
     expect(quotedArg("a b", "linux")).toBe("'a b'");
     expect(quotedArg("", "linux")).toBe("''");
+  });
+});
+
+describe("the PowerShell mark", () => {
+  /** A Windows io whose default token folder is C:\AppData\tradesmart. */
+  const windows = {
+    env: { APPDATA: "C:\\AppData" },
+    platform: "win32",
+    home: "C:\\h",
+    cwd: "C:\\h",
+  };
+  const io = windows as unknown as CliIo;
+
+  it("a refusal's path argument is marked when its quoting works only in PowerShell", () => {
+    expect(pathArg("C:\\u$er\\t.json", "win32")).toBe("'C:\\u$er\\t.json' (PowerShell)");
+    expect(pathArg("C:\\Users\\u\\t.json", "win32")).toBe('"C:\\Users\\u\\t.json"');
+    expect(pathArg("/home/u$er/t.json", "linux")).toBe("'/home/u$er/t.json'");
+  });
+
+  it("the forget-keys hints carry the mark after the closing backtick", () => {
+    const forget = forgetCommand(io, "C:\\u$er\\t.json", "sandbox");
+    expect(backticked(forget, undefined, "win32")).toBe(
+      "`npx tradesmart logout --sandbox --token-file 'C:\\u$er\\t.json' --forget-keys` (PowerShell)",
+    );
+    expect(backticked(forget, "TEST123", "win32")).toBe(
+      "`npx tradesmart logout --sandbox --token-file 'C:\\u$er\\t.json' --forget-keys " +
+        "--client-id TEST123` (PowerShell)",
+    );
+  });
+
+  it("a client id quoted for PowerShell only marks the hint too", () => {
+    const forget = forgetCommand(io, "C:\\AppData\\tradesmart\\token.json");
+    expect(backticked(forget, undefined, "win32")).toBe("`npx tradesmart logout --forget-keys`");
+    expect(backticked(forget, "A$B", "win32")).toBe(
+      "`npx tradesmart logout --forget-keys --client-id 'A$B'` (PowerShell)",
+    );
+    expect(backticked(forget, "TEST123", "win32")).toBe(
+      "`npx tradesmart logout --forget-keys --client-id TEST123`",
+    );
   });
 });

@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.3.0/sdk-javascript/docs/assets/tradesmart-logo-dark.svg">
-    <img src="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.3.0/sdk-javascript/docs/assets/tradesmart-logo.svg" alt="TradeSmart" width="240">
+    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.4.0/sdk-javascript/docs/assets/tradesmart-logo-dark.svg">
+    <img src="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.4.0/sdk-javascript/docs/assets/tradesmart-logo.svg" alt="TradeSmart" width="240">
   </picture>
 </p>
 
@@ -11,11 +11,12 @@ TradeSmart's official SDK for the [TradeSmart API V2](https://apidocs.tradesmart
 Node.js. Log in once a day, read your account, find instruments, place and manage orders, and stream
 live prices and order updates, from TypeScript or plain JavaScript.
 
-> **Version 2.3.0. TradeSmart SDK behaviour 2.0 — full.** Everything the behaviour
+> **Version 2.4.0. TradeSmart SDK behaviour 2.0 — full.** Everything the behaviour
 > contract requires and recommends is implemented: option Greeks and analytics, the login command
 > and an offline broker for tests. Trading involves real money: read the
 > [Orders guide](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/orders.md)
-> before sending anything that changes state.
+> before sending anything that changes state, and try your program in the
+> [sandbox](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/sandbox.md) first.
 
 ## What you get
 
@@ -28,7 +29,9 @@ live prices and order updates, from TypeScript or plain JavaScript.
   functions of `tradesmart/greeks`), chain snapshots with put-call ratio and max pain, and buildup
   (`tradesmart/analytics`).
 - **A login command:** `npx tradesmart login` saves the day's token (and, if you allow it, your keys),
-  shared with the Python SDK.
+  shared with every TradeSmart SDK (Python, JavaScript, Java, .NET, Go and Rust).
+- **The sandbox:** TradeSmart's test environment, a separate login and account, reached with one setting
+  (`{ config: { environment: "sandbox" } }`) and `npx tradesmart login --sandbox`; from 2.4.0.
 - **An offline broker:** `tradesmart/testing` is a local TradeSmart for testing your strategy, with
   failure drills, and no account or network.
 - **Live streaming:** prices and order updates over a WebSocket that reconnects and resubscribes by
@@ -56,7 +59,8 @@ No TradeSmart account yet? [Open one online](https://signup.tradesmartonline.in/
 ## Quick start
 
 Log in once a day (the token is valid until 06:00 IST) with the login command; it saves the same
-login file the Python SDK's `python -m tradesmart login` writes, so one login serves both:
+login file every TradeSmart SDK's login command writes (Python, JavaScript, Java, .NET, Go and
+Rust), so one login serves all of them:
 
 ```bash
 npx tradesmart login
@@ -107,6 +111,7 @@ API access, install, login, and a first order placed, checked, modified and canc
 | [Errors](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/errors.md)                           | The error tree and troubleshooting                                                                             |
 | [Configuration](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/configuration.md)             | Settings, environment variables, rate limits, retries                                                          |
 | [Logging](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/logging.md)                         | Plugging in a logger                                                                                           |
+| [The sandbox](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/sandbox.md)                     | TradeSmart's test environment: log in with `--sandbox`, switch your code, go live                              |
 | [Testing your code](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/testing.md)               | The offline broker, mocking the REST calls, testing a stream                                                   |
 | [Reference](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/reference.md)                     | Every method, model, enum and error; known limitations                                                         |
 

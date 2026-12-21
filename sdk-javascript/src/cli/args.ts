@@ -17,13 +17,15 @@ export type Command =
       noBrowser: boolean;
       listenHost: string;
       noSaveKeys: boolean;
+      sandbox: boolean;
     }
-  | { command: "token-path"; tokenFile: string | undefined }
+  | { command: "token-path"; tokenFile: string | undefined; sandbox: boolean }
   | {
       command: "logout";
       tokenFile: string | undefined;
       forgetKeys: boolean;
       clientId: string | undefined;
+      sandbox: boolean;
     };
 
 export type ParseResult =
@@ -42,11 +44,16 @@ Commands:
   logout       delete the saved token file (and, with --forget-keys, the saved keys)
 
 All commands:
-  --token-file PATH   token file to use instead of TRADESMART_TOKEN_FILE or the per-user default
+  --token-file PATH   token file to use instead of TRADESMART_TOKEN_FILE (TRADESMART_SANDBOX_TOKEN_FILE
+                      with --sandbox) or the per-user default
+  --sandbox           use the TradeSmart sandbox (UAT), not your live account: its login page,
+                      sandbox-token.json, sandbox-credentials.json and only the TRADESMART_SANDBOX_*
+                      variables (also selected by TRADESMART_ENVIRONMENT=sandbox)
 
 login:
-  --client-id ID      your TradeSmart client id (else TRADESMART_CLIENT_ID)
-  --app-key KEY       your app's App Key; prefer TRADESMART_APP_KEY or the prompt
+  --client-id ID      your TradeSmart client id (else TRADESMART_CLIENT_ID; with --sandbox,
+                      TRADESMART_SANDBOX_CLIENT_ID)
+  --app-key KEY       your app's App Key; prefer TRADESMART_APP_KEY (TRADESMART_SANDBOX_APP_KEY with --sandbox) or the prompt
                       (command-line arguments are visible to other local users)
   --port PORT         local port of the redirect URL http://${LOOPBACK}:PORT/callback; must
                       match the Redirect URL registered with TradeSmart (default ${String(DEFAULT_PORT)})
@@ -63,7 +70,8 @@ logout:
                       every client id when --client-id is not given
   --client-id ID      with --forget-keys: forget only the keys of this client id
 
-The secret key is read from TRADESMART_SECRET_KEY, the saved keys or a prompt without echo.
+The secret key is read from TRADESMART_SECRET_KEY (TRADESMART_SANDBOX_SECRET_KEY with --sandbox),
+the saved keys or a prompt without echo.
 Exit codes: 0 success, 1 login failed or cancelled, 2 usage or configuration error.`;
 
 const OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
@@ -89,7 +97,10 @@ function ipv4(text: string): string {
   );
 }
 
-const TOKEN_FILE = { "token-file": { type: "string" } } as const;
+const TOKEN_FILE = {
+  "token-file": { type: "string" },
+  sandbox: { type: "boolean" },
+} as const;
 const OPTIONS = {
   login: {
     ...TOKEN_FILE,
@@ -133,7 +144,10 @@ export function parseCli(argv: readonly string[]): ParseResult {
     }
     const str = (key: string): string | undefined => values[key] as string | undefined;
     const tokenFile = str("token-file");
-    if (name === "token-path") return { kind: "run", command: { command: name, tokenFile } };
+    const sandbox = values["sandbox"] === true;
+    if (name === "token-path") {
+      return { kind: "run", command: { command: name, tokenFile, sandbox } };
+    }
     const clientId = str("client-id");
     if (name === "logout") {
       const forgetKeys = values["forget-keys"] === true;
@@ -149,7 +163,7 @@ export function parseCli(argv: readonly string[]): ParseResult {
           );
         }
       }
-      return { kind: "run", command: { command: name, tokenFile, forgetKeys, clientId } };
+      return { kind: "run", command: { command: name, tokenFile, forgetKeys, clientId, sandbox } };
     }
     const portText = str("port");
     const hostText = str("listen-host");
@@ -164,6 +178,7 @@ export function parseCli(argv: readonly string[]): ParseResult {
         noBrowser: values["no-browser"] === true,
         listenHost: hostText === undefined ? LOOPBACK : ipv4(hostText),
         noSaveKeys: values["no-save-keys"] === true,
+        sandbox,
       },
     };
   } catch (error) {

@@ -4,10 +4,16 @@ A step-by-step path with the TradeSmart SDK for JavaScript and TypeScript: get A
 log in, make a first call, find an instrument, and place, check, modify and cancel one order.
 
 Trading involves real money. Every code block that places, modifies or cancels an order changes
-your real account: run those only on a test account, or with prices far from the market as shown
-here. Blocks that only read are marked "read-only". Every `ts` block on this page is complete: copy
+your real account: run those only on the sandbox (or a test account), or with prices far from the market
+as shown here. Blocks that only read are marked "read-only". Every `ts` block on this page is complete: copy
 it into a `.ts` file next to your project and run it (Node 22.19 or newer, the SDK's floor, runs
 `.ts` files directly with `node file.ts`).
+
+> **Try it in the sandbox first?** TradeSmart runs a sandbox, a test environment that is not your live
+> account. Get sandbox access (it replaces step 1), log in with `npx tradesmart login --sandbox` (instead of
+> step 3), and build each client with `TradeSmart.fromEnv({ config: { environment: "sandbox" } })`; the other
+> steps then work unchanged. Check that `client.environment` prints `sandbox` before step 6. See
+> [The sandbox](sandbox.md).
 
 ## 1. Get API access
 
@@ -50,7 +56,7 @@ The SDK has four runtime dependencies (`decimal.js`, `undici`, `ws`, `fflate`). 
 ```ts
 import { VERSION } from "tradesmart";
 
-console.log(VERSION); // 2.3.0
+console.log(VERSION); // 2.4.0
 ```
 
 ## 3. Log in once a day
@@ -59,8 +65,8 @@ TradeSmart access tokens are valid until the **next 06:00 IST**, so you log in o
 day, on the machine that will trade.
 
 The package ships a login command (`npx tradesmart login`, or `tradesmart login` once the package
-is installed). It saves the same login file the Python SDK's `python -m tradesmart login` writes,
-so one login serves both SDKs:
+is installed). It saves the same login file every TradeSmart SDK's login command writes (Python,
+JavaScript, Java, .NET, Go and Rust), so one login serves all of them:
 
 ```bash
 npx tradesmart login
@@ -163,7 +169,7 @@ try {
 
 ## 6. Place your first order, safely
 
-**This places a real order.** Use a test account. The order below is a one-share LIMIT buy at a price
+**This places a real order.** Use the sandbox (or a test account). The order below is a one-share LIMIT buy at a price
 far below the market, so it should rest unfilled. TradeSmart does not accept MARKET orders from the
 API. Prices must be on the instrument's tick grid: `roundToTick` returns the price as text.
 
@@ -285,6 +291,10 @@ await stream.subscribeOrders();
 await new Promise((resolve) => setTimeout(resolve, 30_000));
 await stream.close();
 ```
+
+In the sandbox, pass the stream the same config (`config: { environment: "sandbox" }` in the options) or build it
+with `TradeSmartStream.fromClient(client)`: a bare `fromEnv()` here gives a production stream unless
+`TRADESMART_ENVIRONMENT=sandbox` is set in this terminal too. `stream.environment` tells you which.
 
 ## 10. If something goes wrong
 

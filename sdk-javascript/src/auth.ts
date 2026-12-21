@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { inspect } from "node:util";
 import { ClientConfig } from "./config.js";
+import { loginHint } from "./environments.js";
 import { ConfigurationError } from "./errors.js";
 import { IST_OFFSET_MS } from "./lib/time.js";
 import {
@@ -12,9 +13,8 @@ import {
 } from "./models/generated/auth.js";
 import type { Secret } from "./models/base.js";
 
-/** The hint appended to errors that need a fresh login. */
-export const LOGIN_HINT =
-  "log in with `npx tradesmart login` (or the Python SDK's `python -m tradesmart login`)";
+/** The hint appended to errors that need a fresh login (production; see `loginHint`). */
+export const LOGIN_HINT = loginHint("production");
 
 const DAY_MS = 86_400_000;
 const SIX_HOURS_MS = 6 * 3_600_000;

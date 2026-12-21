@@ -1,6 +1,6 @@
 # Reference
 
-Every public name of the `tradesmart` package. Version 2.3.0. The package is ESM-only (Node 22.19 or
+Every public name of the `tradesmart` package. Version 2.4.0. The package is ESM-only (Node 22.19 or
 newer, `"type": "module"`); the main entry point is `tradesmart` (also `tradesmart/greeks`,
 `tradesmart/analytics` and `tradesmart/testing`).
 
@@ -80,7 +80,8 @@ await fromEnvironment.close();
 | `close()`                                                              | n/a                                                                                           | nothing; later calls reject                                                           |
 
 `accessToken` (getter) returns the held token. `clientId` and `config` are public read-only
-properties. The client prints as `TradeSmart(client_id=...)` and never shows its token or keys.
+properties; `environment` (getter) is `"production"` or `"sandbox"` ([The sandbox](sandbox.md)). The client prints as
+`TradeSmart(client_id=..., environment=...)` and never shows its token or keys.
 
 ### Prices and quantities
 
@@ -138,6 +139,7 @@ try {
 | `snapshot(key)`                                                                                | The latest merged wire fields (text values) or `null`                                                                                                                                                                         |
 | `optionChain(exchange, symbol, { expiry, strike, count, underlying, autoRecenter, onUpdate })` | A `LiveOptionChain`: `rows()`, `snapshot()`, `recenter(strike)`, `close()` (and `await using`), `centre`, `strikes`, `expiry`, `closed`; no REST calls ([Option analytics](analytics.md#live-option-chain-streamoptionchain)) |
 | `state`, `reconnectCount`, `heartbeatAcks`, `closed`                                           | Status; `closed` resolves with `null` or the terminal error                                                                                                                                                                   |
+| `environment`                                                                                  | `"production"` or `"sandbox"` (getter): the client's for `fromClient`, else the config's, else (`fromEnv` only) `TRADESMART_ENVIRONMENT`, else production ([The sandbox](sandbox.md)); `String(stream)` shows it too          |
 | `for await (const message of stream)`                                                          | Iterate the delivered messages                                                                                                                                                                                                |
 
 See [Streaming](stream.md).
@@ -149,13 +151,15 @@ See [Streaming](stream.md).
 | `tradesmart/greeks`    | `black76`, `blackScholes`, `impliedVolatility`, `greeksFromPrice`, `DEFAULT_RATE`, `DEFAULT_DIVIDEND_YIELD`, the `Greeks` type ([Option Greeks](greeks.md))                            |
 | `tradesmart/analytics` | `pcr`, `maxPain`, `classifyBuildup`, `buildupFromSnapshot`, `Buildup`, and the `ChainRow`, `MaxPain`, `BuildupReading`, `OptionChainSnapshot` types ([Option analytics](analytics.md)) |
 | `tradesmart/testing`   | `OfflineBroker`, `drills` ([Testing your code](testing.md)); ESM-only                                                                                                                  |
-| `tradesmart` (command) | `tradesmart [login\|token-path\|logout]` ([The login command](login.md))                                                                                                               |
+| `tradesmart` (command) | `tradesmart [login\|token-path\|logout]` (`--sandbox` for the sandbox; [The login command](login.md))                                                                                  |
 
 The main entry `tradesmart` never loads the other entry points or the command's code.
 
 ## Configuration
 
-`ClientConfig.create(init)`; every setting is in [Configuration](configuration.md). `noopLogger` is
+`ClientConfig.create(init)`; every setting is in [Configuration](configuration.md). `environment` is
+`"production"` or `"sandbox"` (the `Environment` type) and `SANDBOX_URLS` holds the sandbox addresses
+([The sandbox](sandbox.md)). `noopLogger` is
 the default logger; the `Logger` and `LogContext` types describe a custom one
 ([Logging](logging.md)).
 
@@ -179,17 +183,17 @@ Fixed by the SDK (not settings):
 
 ## Helpers
 
-| Name                                       | What                                                                                                                                        |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `roundToTick(price, tickSize)`             | The price rounded to the tick grid, as text (a half-way price rounds away from zero)                                                        |
-| `istDate("YYYY-MM-DD")`                    | A calendar-date time input (00:00 IST)                                                                                                      |
-| `rejectionKind(text)`                      | `"price_band"` when `text` (an order's `rejectReason`, an `emsg`, any message) holds an observed price-band text, else `null`; never throws |
-| `buildAuthorizeUrl(appKey)`                | The login page URL                                                                                                                          |
-| `computeChecksum(appKey, secretKey, code)` | The lowercase hex SHA-256 of `appKey + secretKey + code`                                                                                    |
-| `AccessToken`                              | The login result: `accessToken` (a masked `Secret`; `.reveal()` gives the text), `userId`, `issuedAt`, `expiresAt`, `isExpired()`           |
-| `Decimal`                                  | decimal.js, re-exported                                                                                                                     |
-| `isOco(gtt)`, `ocoSides(gtt)`              | OCO row helpers: is it an OCO; `{ stopLoss, target }` as `{ leg, triggerValue }`, or `null` when ambiguous (a repeated or equal trigger)    |
-| `VERSION`                                  | `"2.3.0"`                                                                                                                                   |
+| Name                                       | What                                                                                                                                                                              |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `roundToTick(price, tickSize)`             | The price rounded to the tick grid, as text (a half-way price rounds away from zero)                                                                                              |
+| `istDate("YYYY-MM-DD")`                    | A calendar-date time input (00:00 IST)                                                                                                                                            |
+| `rejectionKind(text)`                      | `"price_band"` when `text` (an order's `rejectReason`, an `emsg`, any message) holds an observed price-band text, else `null`; never throws                                       |
+| `buildAuthorizeUrl(appKey, authorizeUrl?)` | The login page URL: production's unless `authorizeUrl` is given; in the sandbox use `client.loginUrl()` (it follows the client's environment) or pass `SANDBOX_URLS.authorizeUrl` |
+| `computeChecksum(appKey, secretKey, code)` | The lowercase hex SHA-256 of `appKey + secretKey + code`                                                                                                                          |
+| `AccessToken`                              | The login result: `accessToken` (a masked `Secret`; `.reveal()` gives the text), `userId`, `issuedAt`, `expiresAt`, `isExpired()`                                                 |
+| `Decimal`                                  | decimal.js, re-exported                                                                                                                                                           |
+| `isOco(gtt)`, `ocoSides(gtt)`              | OCO row helpers: is it an OCO; `{ stopLoss, target }` as `{ leg, triggerValue }`, or `null` when ambiguous (a repeated or equal trigger)                                          |
+| `VERSION`                                  | `"2.4.0"`                                                                                                                                                                         |
 
 ## Enums
 
@@ -230,6 +234,8 @@ The tree and the fields are in [Errors](errors.md).
 
 ## Known limitations
 
+- The sandbox is not the live market: fills only against an opposite order, `MARKET`/`SL-MKT` API orders
+  refused, data may differ ([The sandbox](sandbox.md)).
 - The Greeks are model estimates, not exchange values ([Option Greeks](greeks.md)).
 - `OptionChainSnapshot` is a class: spreading it or `structuredClone` loses `pcr()` and `maxPain()`.
 - A live option chain created without `strike`, whose underlying key is already held but not yet

@@ -335,6 +335,33 @@ describe("building and reading", () => {
     expect(broker.requests).toEqual([]);
   });
 
+  it("opens a BFO chain by its common name and finds it again on a recentre", async () => {
+    const broker = new OfflineBroker();
+    brokers.push(broker);
+    const [y, m] = EXPIRIES[0].split("-") as [string, string];
+    [83900, 84000, 84100].forEach((strike, i) => {
+      (["CE", "PE"] as const).forEach((type, j) => {
+        const ending = `${y.slice(2)}${String(MONTHS[Number(m) - 1])}${String(strike)}${type}`;
+        broker.addInstrument("BFO", String(70000 + i * 2 + j), `SENSEX${ending}`, {
+          instrument: "OPTIDX",
+          expiry: { date: EXPIRIES[0] },
+          strike,
+          optionType: type,
+          underlying: "BSXOPT",
+          lotSize: 20,
+        });
+      });
+    });
+    const { stream } = chainStream(broker);
+    await stream.connect();
+    const chain = await stream.optionChain("BFO", " sensex ", { strike: 84000, count: 1 });
+    expect(chain.symbol).toBe("SENSEX");
+    expect(chain.rows().map((r) => r.token)).toEqual(["70002", "70003", "70004", "70005"]);
+    await chain.recenter(83900);
+    expect(chain.rows().map((r) => r.token)).toEqual(["70000", "70001", "70002", "70003"]);
+    expect(chain.snapshot().tradingsymbol).toBe("SENSEX");
+  });
+
   it("the window is four times count, and asyncDispose closes the chain", async () => {
     const broker = niftyBroker();
     const h = await connected(broker);

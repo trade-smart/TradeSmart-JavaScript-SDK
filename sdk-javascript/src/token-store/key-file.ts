@@ -13,6 +13,7 @@
 import { rm, unlink } from "node:fs/promises";
 import nodePath from "node:path";
 import { inspect } from "node:util";
+import { type Environment } from "../config.js";
 import { ConfigurationError } from "../errors.js";
 import {
   objectKeys,
@@ -24,6 +25,8 @@ import {
 } from "./private-file.js";
 
 export const KEY_FILE_NAME = "credentials.json";
+/** The sandbox keeps its own keys, beside the token file in use (sdk-behaviour 6.8). */
+export const SANDBOX_KEY_FILE_NAME = "sandbox-credentials.json";
 const VERSION = 1;
 const FIELDS = ["app_key", "secret_key"] as const;
 type Field = (typeof FIELDS)[number];
@@ -69,9 +72,14 @@ class SavedKeysValue implements SavedKeys {
   }
 }
 
-/** The saved-keys file in the folder of `tokenFile`. */
-export function keyFilePath(tokenFile: string): string {
-  return nodePath.join(nodePath.dirname(tokenFile), KEY_FILE_NAME);
+/** The saved-keys file name of `environment`. */
+export function keyFileName(environment: Environment): string {
+  return environment === "sandbox" ? SANDBOX_KEY_FILE_NAME : KEY_FILE_NAME;
+}
+
+/** The saved-keys file of `environment` in the folder of `tokenFile`. */
+export function keyFilePath(tokenFile: string, environment: Environment = "production"): string {
+  return nodePath.join(nodePath.dirname(tokenFile), keyFileName(environment));
 }
 
 function refuse(path: string, why: string): KeyFileError {

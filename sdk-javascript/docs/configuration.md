@@ -22,10 +22,11 @@ are in seconds.**
 
 | Setting                                       | Default                                                        | Meaning                                                                                                                                                                                                                                        |
 | --------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `baseUrl`                                     | `https://v2api.tradesmartonline.in/NorenWClientAPIv2`          | REST base URL (a trailing `/` is removed)                                                                                                                                                                                                      |
-| `wsUrl`                                       | `wss://v2api.tradesmartonline.in/NorenWSAPI/`                  | WebSocket URL                                                                                                                                                                                                                                  |
-| `authorizeUrl`                                | `https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth` | Login page for `loginUrl()`                                                                                                                                                                                                                    |
-| `scriptMasterBaseUrl`                         | `https://v2api.tradesmartonline.in`                            | Where the script master files are downloaded from                                                                                                                                                                                              |
+| `baseUrl`                                     | `https://v2api.tradesmartonline.in/NorenWClientAPIv2`          | REST base URL (a trailing `/` is removed). For the sandbox use `environment`, never hand-set addresses ([Environments](#environments))                                                                                                         |
+| `wsUrl`                                       | `wss://v2api.tradesmartonline.in/NorenWSAPI/`                  | WebSocket URL (sandbox: use `environment`)                                                                                                                                                                                                     |
+| `authorizeUrl`                                | `https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth` | Login page for `loginUrl()` (sandbox: use `environment`)                                                                                                                                                                                       |
+| `scriptMasterBaseUrl`                         | `https://v2api.tradesmartonline.in`                            | Where the script master files are downloaded from (sandbox: use `environment`)                                                                                                                                                                 |
+| `environment`                                 | not set (production)                                           | `"production"` or `"sandbox"`: see [Environments](#environments); use the switch, never hand-set the sandbox addresses (`SANDBOX_URLS` lists the four)                                                                                         |
 | `connectTimeout`                              | `5`                                                            | Seconds to open a connection                                                                                                                                                                                                                   |
 | `readTimeout`                                 | `10`                                                           | Seconds to wait for a response                                                                                                                                                                                                                 |
 | `maxRetries`                                  | `2`                                                            | Retries of a read after a network failure, 429 or server error (never a write)                                                                                                                                                                 |
@@ -78,10 +79,45 @@ Every value is stripped of surrounding whitespace; a blank one counts as unset. 
 Client ID is a `ConfigurationError`: a token from the environment is never paired with the saved
 login's Client ID.
 
-**The saved login is shared with the Python SDK.** The login command of either SDK writes the same
-file in the same format (created with mode `0600`, replaced atomically; on Linux and macOS a file
-owned by another user or open to group or others is refused), so one login serves both. Log in with
-`npx tradesmart login` ([Getting started](getting-started.md#3-log-in-once-a-day)).
+**The saved login is shared with every TradeSmart SDK** (Python, JavaScript, Java, .NET, Go and Rust). Each
+login command writes the same file in the same format (created with mode `0600`, replaced atomically; on Linux and macOS a file
+owned by another user or open to group or others is refused), so one login serves all of them. Log in with
+`npx tradesmart login` ([Getting started](getting-started.md#3-log-in-once-a-day)). The sandbox keeps its own saved login (see [Environments](#environments)).
+
+## Environments
+
+`ClientConfig.environment` is `"production"` or `"sandbox"` (TradeSmart's test environment; see
+[The sandbox](sandbox.md)). It is not set by default, which means production. In the sandbox every
+address left at its production default (`baseUrl`, `wsUrl`, `authorizeUrl`, `scriptMasterBaseUrl`) is
+replaced by the sandbox address when a client or stream is built; use the switch, never hand-set the
+sandbox addresses. `SANDBOX_URLS` holds the four sandbox addresses, and `client.environment` and
+`stream.environment` tell which one is in use. Any other value of `environment` is a
+`ConfigurationError`, and a sandbox client refuses the production host in `baseUrl`, `wsUrl` and
+`authorizeUrl`.
+
+`TradeSmart.fromEnv()` and `TradeSmartStream.fromEnv()` also read `TRADESMART_ENVIRONMENT`
+(`production` or `sandbox`, case and surrounding spaces ignored, blank is unset) when the config does
+not set `environment`; a value naming the other environment than the config's, or any other value, is a
+`ConfigurationError`. A plain `new TradeSmart(...)` never reads it. Each environment reads only its own
+variables and its own saved login:
+
+| Value               | Production                | Sandbox                           |
+| ------------------- | ------------------------- | --------------------------------- |
+| Client ID           | `TRADESMART_CLIENT_ID`    | `TRADESMART_SANDBOX_CLIENT_ID`    |
+| Access token        | `TRADESMART_ACCESS_TOKEN` | `TRADESMART_SANDBOX_ACCESS_TOKEN` |
+| App Key             | `TRADESMART_APP_KEY`      | `TRADESMART_SANDBOX_APP_KEY`      |
+| Secret Key          | `TRADESMART_SECRET_KEY`   | `TRADESMART_SANDBOX_SECRET_KEY`   |
+| Token file variable | `TRADESMART_TOKEN_FILE`   | `TRADESMART_SANDBOX_TOKEN_FILE`   |
+| Default token file  | `token.json`              | `sandbox-token.json`              |
+
+A sandbox client's `config` holds the sandbox addresses, and reusing it for another client (passing
+`client.config`, or a copy of its fields) keeps them even if you change its `environment` to
+`"production"` or clear it. So build a
+production client from a default config (`{}`), never from a sandbox client's `config`. A production
+client or stream with an address on the sandbox host logs one `warn` line per address on the
+`tradesmart` logger: `environment 'production' uses the sandbox host in base_url; for the sandbox set
+environment sandbox; for production build the client from a default config, not from a sandbox
+client's config` (or `ws_url`, `authorize_url`).
 
 ## Rate limits and retries
 
@@ -91,7 +127,7 @@ The SDK enforces these limits per client instance:
 | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------- |
 | `placeOrder`, `modifyOrder`, `cancelOrder`, `exitOrder` (and `PlaceMultiOrder` via `request()`), one shared count   | `orderRateLimitPerSecond` (10; up to 30 with `algoId`) | `orderRateLimitPerMinute` (600; the most) |
 | `quote` (and `GetQuotesMultiple` via `request()`)                                                                   | 100                                                    | 1,000                                     |
-| `historicalData`                                                                                                    | 100                                                    | 1,000                                     |
+| `historicalData`                                                                                                    | 100                                                    | 500                                       |
 | `optionChain` (and `optionChainSnapshot`'s chain lookup and `GetOptionChain` via `request()`; fixed, not a setting) | 5                                                      | 60                                        |
 | everything else (GTT, OCO and iceberg calls included)                                                               | no limit                                               | no limit                                  |
 

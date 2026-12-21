@@ -62,8 +62,8 @@ try {
 `stream.optionChain(exchange, symbol, { expiry, strike, count, underlying, autoRecenter, onUpdate })`:
 
 - **Series.** `exchange` is one with options in the script master (`NFO`, `BFO`, `MCX`, `CDS`, `BCD`).
-  `symbol` is the script master's `Symbol` as filed (`NIFTY`, `BANKNIFTY`; on BFO the SENSEX options are
-  `BSXOPT`). `expiry` is a `Date`, read by its IST calendar day; without it the chain takes the nearest
+  `symbol` is the script master's `Symbol` as filed (`NIFTY`, `BANKNIFTY`; on BFO the common name, `SENSEX`,
+  or the code in the file, `BSXOPT`). `expiry` is a `Date`, read by its IST calendar day; without it the chain takes the nearest
   expiry not yet past its close.
 - **Argument errors.** Bad arguments reject with `RangeError` before anything is downloaded: an exchange
   without options, an empty symbol, `count` outside 1 to 50, `autoRecenter` without `underlying`,

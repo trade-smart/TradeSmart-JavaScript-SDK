@@ -24,6 +24,7 @@ describe("command selection", () => {
       noBrowser: false,
       listenHost: "127.0.0.1",
       noSaveKeys: false,
+      sandbox: false,
     });
   });
 
@@ -40,13 +41,32 @@ describe("command selection", () => {
     expect(run("token-path", "--token-file", "x.json")).toEqual({
       command: "token-path",
       tokenFile: "x.json",
+      sandbox: false,
     });
     expect(run("logout")).toEqual({
       command: "logout",
       tokenFile: undefined,
       forgetKeys: false,
       clientId: undefined,
+      sandbox: false,
     });
+  });
+
+  it("--sandbox is accepted by every command and by default off", () => {
+    expect(run("--sandbox")).toMatchObject({ command: "login", sandbox: true });
+    expect(run("login", "--sandbox")).toMatchObject({ command: "login", sandbox: true });
+    expect(run("token-path", "--sandbox")).toMatchObject({ command: "token-path", sandbox: true });
+    expect(run("logout", "--sandbox", "--forget-keys")).toMatchObject({
+      command: "logout",
+      sandbox: true,
+    });
+    expect(run("login")).toMatchObject({ sandbox: false });
+  });
+
+  it("the usage text names --sandbox and its variables", () => {
+    const result = parseCli(["--help"]);
+    expect(result.kind === "help" ? result.text : "").toContain("--sandbox");
+    expect(result.kind === "help" ? result.text : "").toContain("TRADESMART_SANDBOX_TOKEN_FILE");
   });
 
   it("--help prints usage and is not an error", () => {
@@ -88,6 +108,7 @@ describe("login options", () => {
       noBrowser: true,
       listenHost: "0.0.0.0",
       noSaveKeys: true,
+      sandbox: false,
     });
   });
 

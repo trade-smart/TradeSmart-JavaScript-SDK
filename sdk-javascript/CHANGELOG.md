@@ -4,6 +4,89 @@ All notable changes to the `tradesmart` JavaScript and TypeScript SDK are docume
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] — 2026-12-21
+
+Default `User-Agent`: `tradesmart-javascript/2.4.0`. A minor release: the sandbox switch, which lets the
+same program run against TradeSmart's sandbox (its test environment) and against your live account.
+
+### Added
+
+- **`ClientConfig.environment`** (`"production"` or `"sandbox"`; not set means production), the
+  `Environment` type, the frozen `SANDBOX_URLS` (the four sandbox addresses) and the getters
+  `client.environment` and `stream.environment`. In the sandbox every address left at its production
+  default is replaced when the client or stream is built, and the production host, a non-ASCII host and
+  a `%` or `\` in the host part (an encoded host) are refused in `baseUrl`, `wsUrl` and `authorizeUrl`. `String(client)` and `String(stream)` show the environment, and
+  a sandbox client or stream logs one INFO line (`sandbox environment: REST host <host>`). Any other value is a
+  `ConfigurationError`.
+- **`TRADESMART_ENVIRONMENT`**, read by `TradeSmart.fromEnv()`, `TradeSmartStream.fromEnv()` and the `login`, `token-path`
+  and `logout` commands, nowhere else
+  (`production` or `sandbox`; a bad value, or one that contradicts the config, is a
+  `ConfigurationError`). The sandbox reads its own variables (`TRADESMART_SANDBOX_CLIENT_ID`,
+  `TRADESMART_SANDBOX_ACCESS_TOKEN`, `TRADESMART_SANDBOX_APP_KEY`, `TRADESMART_SANDBOX_SECRET_KEY`,
+  `TRADESMART_SANDBOX_TOKEN_FILE`) and its own saved login; neither environment reads the other's.
+- **`npx tradesmart login --sandbox`**, also `token-path --sandbox` and `logout --sandbox` (or
+  `TRADESMART_ENVIRONMENT=sandbox`): the sandbox login page, `sandbox-token.json` (it holds
+  `"environment": "sandbox"`) and `sandbox-credentials.json`. The command never saves over or removes a
+  login of the other environment, and a client refuses a saved login of the other environment.
+- The guide [The sandbox](docs/sandbox.md), the example `examples/sandbox-check.ts` and the conformance
+  vectors `environment.json`.
+- **Telling the environments apart.** When `TRADESMART_ENVIRONMENT` (not `--sandbox` or the config) chose
+  the sandbox, the login command prints
+  `(selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)`
+  after its first line (`logout` and `token-path` print it first, on stderr), and `fromEnv()` adds it to its
+  errors (also to the error of the first call when an app key let `fromEnv()` build a client without a
+  token). A production `fromEnv()` that finds no saved login but a sandbox one in the default folder says so:
+  `(a sandbox login exists at <path>; for the sandbox set environment sandbox or TRADESMART_ENVIRONMENT=sandbox)`.
+  The sandbox login asks `Sandbox client id:`, `Sandbox app key:` and `Sandbox secret key:`, and names a
+  production variable it ignores right before asking for that value
+  (`TRADESMART_CLIENT_ID is ignored in the sandbox; set TRADESMART_SANDBOX_CLIENT_ID`); its saved line says
+  when `TradeSmart.fromEnv()` uses the file.
+- A production client or stream with an address on the sandbox host (for example built from a sandbox
+  client's `config`, or with the sandbox URLs typed by hand) logs one `warn` line per address on the
+  `tradesmart` logger: `environment 'production' uses the sandbox host in base_url; for the sandbox set
+environment sandbox; for production build the client from a default config, not from a sandbox client's
+config`. Setting `environment: "sandbox"` (and removing the URLs) ends it.
+- The `login` service of `compose.yaml` passes `TRADESMART_ENVIRONMENT` and the sandbox client id, App Key,
+  Secret Key and access token variables (not a token-file variable: a host path means nothing in the
+  container).
+
+### Changed
+
+- **One stream per login is now documented, and the log says when it is the likely problem.** TradeSmart
+  keeps only the newest stream connection of a login, so two streams of one login close each other in a
+  loop. When the server closes a stream normally (code 1000), the warning now reads `WebSocket connection
+closed by the server (code 1000); reconnecting. If this repeats, another stream is probably using this
+login: ...` instead of `WebSocket connection lost; reconnecting`. Reconnecting itself is unchanged.
+- **The live option chain takes common names on BFO.** `stream.optionChain("BFO", "SENSEX")` now opens
+  the options the exchange files under `BSXOPT`; so do `BANKEX`, `SENSEX50` and the BSE stock names.
+  The codes work as before. When nothing matches on BFO, the error lists the closest names with their
+  codes (`SENSEX (BSXOPT)`).
+- `TradeSmart.config` and `TradeSmartStream.config` hold the resolved configuration (its `environment`
+  set); `ClientConfig.create()` itself leaves `environment` unset.
+- For production users:
+  - `String(client)`, `inspect(client)` and `String(stream)` now show the environment
+    (`TradeSmart(client_id=X, environment=production)`), and `client.toJSON()` (so
+    `JSON.stringify(client)`) carries `environment` beside `clientId`.
+  - For a config that leaves `environment` unset, `client.config` is a new `ClientConfig` with
+    `environment: "production"`, not the object you passed.
+  - `TradeSmart.fromEnv()` and `TradeSmartStream.fromEnv()` throw `ConfigurationError` when
+    `TRADESMART_ENVIRONMENT` holds anything but `production` or `sandbox` (blank is unset), instead of
+    ignoring it.
+  - `npx tradesmart login` and `logout` first read the existing token file's environment: they refuse to
+    save over, or remove, a sandbox login, naming the logout command that removes it (followed by
+    `(unset TRADESMART_ENVIRONMENT first)` while that variable is set). On Windows a printed command whose
+    path is quoted for PowerShell only is followed by `(PowerShell)`, in these refusals and in the
+    forget-keys hints too.
+  - An `AuthenticationError` from the server (and a refused `generateSession()`) ends with the client's
+    environment and REST host, for example `(this client: production, v2api.tradesmartonline.in)`; a
+    stream's authentication reject with `(this stream: <environment>, <WebSocket host>)`.
+- `TradeSmartStream.fromClient(client, { config })` checks the passed config first (an invalid
+  `environment` value is the usual `environment must be 'production' or 'sandbox'`), and its refusal of the
+  other environment now ends `leave environment unset in the stream's config (or pass no config) and the
+stream takes the client's`.
+- `historicalData` (`TPSeries`) calls are now limited client-side to 500 per minute (was 1000). The
+  per-second limit (100) and the quote limits (100 per second, 1000 per minute) are unchanged.
+
 ## [2.3.0] — 2026-12-08
 
 Default `User-Agent`: `tradesmart-javascript/2.3.0`. A minor release: the client-side order rate

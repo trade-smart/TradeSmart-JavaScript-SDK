@@ -5,8 +5,9 @@
 // iteration, backlog) is the public stream's job (Task 17). All timing goes through the injected
 // `Clock`. No frame is ever logged: the connect frame carries the token (§13).
 import WebSocket from "ws";
-import { AccessToken, LOGIN_HINT } from "../auth.js";
+import { AccessToken } from "../auth.js";
 import { headerUserAgent, type ClientConfig } from "../config.js";
+import { authNote, effective, loginHint } from "../environments.js";
 import {
   AuthenticationError,
   NetworkError,
@@ -135,6 +136,12 @@ function errorKind(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
 
+/** The log line of a normal close (1000) by the server: what it does to an older stream of a login (§9.5). */
+const CLOSED_BY_SERVER =
+  "WebSocket connection closed by the server (code 1000); reconnecting. " +
+  "If this repeats, another stream is probably using this login: " +
+  "TradeSmart keeps only the newest stream connection of a login";
+
 /** One WebSocket and what is known about it. */
 class Link {
   readonly opened = deferred<undefined>();
@@ -144,6 +151,8 @@ class Link {
   readonly watch = new AbortController();
   lastFrameAt = 0;
   isClosed = false;
+  /** The server's close code; 1006 when it sent none (a dropped socket). */
+  closeCode = 1006;
 
   constructor(readonly ws: WebSocket) {}
 }
@@ -421,7 +430,7 @@ export class StreamConnection {
       if (token.isExpired(this.#now())) {
         throw new AuthenticationError(
           `Access token expired at ${token.expiresAt.toISOString()} ` +
-            `(tokens are valid until 06:00 IST); log in again, e.g. ${LOGIN_HINT}`,
+            `(tokens are valid until 06:00 IST); log in again, e.g. ${loginHint(effective(this.#config))}`,
           { endpoint: "", httpStatus: null },
         );
       }
@@ -448,8 +457,9 @@ export class StreamConnection {
     ws.on("error", (error) => {
       link.opened.reject(new NetworkError(`WebSocket connection failed: ${errorKind(error)}`));
     });
-    ws.on("close", () => {
+    ws.on("close", (code) => {
       link.isClosed = true;
+      link.closeCode = code;
       link.opened.reject(new NetworkError("WebSocket connection failed: closed"));
       link.closed.resolve(undefined);
     });
@@ -518,7 +528,8 @@ export class StreamConnection {
       );
       if (!ackAccepted(ack.status)) {
         throw new AuthenticationError(
-          `WebSocket authentication rejected (s=${cleanServerText(redactText(String(ack.status)))})`,
+          `WebSocket authentication rejected (s=${cleanServerText(redactText(String(ack.status)))})` +
+            authNote(this.#config, "stream"),
           { endpoint: "WebSocket", httpStatus: null, raw: ack.raw },
         );
       }
@@ -732,7 +743,9 @@ export class StreamConnection {
         this.#log.warn(
           dead
             ? `No WebSocket message for ${String(silenceMs / 1000)}s; reconnecting`
-            : "WebSocket connection lost; reconnecting",
+            : link.closeCode === 1000
+              ? CLOSED_BY_SERVER
+              : "WebSocket connection lost; reconnecting",
         );
         settle(dead);
       };

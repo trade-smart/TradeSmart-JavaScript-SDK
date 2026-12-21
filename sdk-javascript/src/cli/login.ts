@@ -3,6 +3,8 @@
 import { existsSync, realpathSync } from "node:fs";
 import nodePath from "node:path";
 import { TradeSmart } from "../client.js";
+import { type Environment } from "../config.js";
+import { loginCommand, VARIABLE_NOTE, VARIABLES } from "../environments.js";
 import { TradeSmartError } from "../errors.js";
 import { signupUrl } from "../lib/links.js";
 import { cleanServerText } from "../lib/redact.js";
@@ -11,12 +13,13 @@ import {
   KEY_FILE_NAME,
   KeyFileError,
   keyFileKind,
+  keyFileName,
   keyFilePath,
   notAKeyFile,
   readSavedKeys,
   saveKeys,
 } from "../token-store/key-file.js";
-import { defaultTokenFilePath, writeTokenFile } from "../token-store/token-file.js";
+import { defaultTokenFilePath, refuseSave, writeTokenFile } from "../token-store/token-file.js";
 import { LOOPBACK, PROG, type Command } from "./args.js";
 import {
   CALLBACK_PATH,
@@ -31,6 +34,20 @@ type LoginCommand = Extract<Command, { command: "login" }>;
 
 const ENV_VAR = "TRADESMART_TOKEN_FILE";
 
+// The sandbox texts (sdk-behaviour 6.6, pinned in every SDK).
+const SANDBOX_FIRST_LINE =
+  "SANDBOX: logging in to the TradeSmart sandbox (UAT), not your live account.";
+const SANDBOX_ACCESS_HINT =
+  "No sandbox access yet? Email support@tradesmartonline.in or call 022 6120 8000.";
+// What makes fromEnv() use the sandbox login (the saved line after a sandbox login).
+const SANDBOX_FROM_ENV_WHEN =
+  "when the config sets environment sandbox or TRADESMART_ENVIRONMENT=sandbox";
+
+/** `npx tradesmart <name>`, with `--sandbox` in the sandbox. */
+export function command(environment: Environment, name: string): string {
+  return environment === "sandbox" ? `${PROG} ${name} --sandbox` : `${PROG} ${name}`;
+}
+
 /** A missing or invalid setting: exit code 2. */
 export class UsageError extends Error {}
 
@@ -40,10 +57,14 @@ function pathModule(platform: NodeJS.Platform): typeof nodePath.posix {
   return platform === "win32" ? nodePath.win32 : nodePath.posix;
 }
 
-/** The token file in use: the option (`~` expanded, made absolute), else the default. */
-export function tokenFileOf(io: CliIo, option: string | undefined): string {
+/** The token file in use: the option (`~` expanded, made absolute), else the environment's default. */
+export function tokenFileOf(
+  io: CliIo,
+  option: string | undefined,
+  environment: Environment = "production",
+): string {
   if (option === undefined || option === "") {
-    return defaultTokenFilePath(io.env, io.platform, io.home, io.cwd);
+    return defaultTokenFilePath(io.env, io.platform, io.home, io.cwd, environment);
   }
   const p = pathModule(io.platform);
   let expanded = option;
@@ -73,13 +94,13 @@ function cmdSafe(text: string): boolean {
   return !text.includes("%") && !text.includes('"');
 }
 
-/** Commands setting `TRADESMART_TOKEN_FILE` for each shell of `platform`. */
-export function envHints(path: string, platform: NodeJS.Platform): string[] {
-  if (platform !== "win32") return [`export ${ENV_VAR}=${posixQuote(path)}`];
+/** Commands setting `variable` (`TRADESMART_TOKEN_FILE`, or the sandbox's) for each shell of `platform`. */
+export function envHints(path: string, platform: NodeJS.Platform, variable = ENV_VAR): string[] {
+  if (platform !== "win32") return [`export ${variable}=${posixQuote(path)}`];
   const cmd = cmdSafe(path)
-    ? `set "${ENV_VAR}=${path}"`
+    ? `set "${variable}=${path}"`
     : "(this path cannot be quoted safely for cmd; use PowerShell)";
-  return [`PowerShell: $env:${ENV_VAR} = ${powershellQuote(path)}`, `cmd:        ${cmd}`];
+  return [`PowerShell: $env:${variable} = ${powershellQuote(path)}`, `cmd:        ${cmd}`];
 }
 
 /** `path` quoted for a command line of `platform`; the flag is true if PowerShell-only. */
@@ -90,18 +111,63 @@ export function commandArg(path: string, platform: NodeJS.Platform): [string, bo
   return [powershellQuote(path), true];
 }
 
+/** After a printed command whose quoting works only in PowerShell (sdk-behaviour 6.8). */
+export const POWERSHELL_ONLY = " (PowerShell)";
+
+/**
+ * `path` as the last argument of a printed command (the refusals of sdk-behaviour 6.8), followed by
+ * ` (PowerShell)` when its quoting works only in PowerShell.
+ */
+export function pathArg(path: string, platform: NodeJS.Platform): string {
+  const [arg, powershellOnly] = commandArg(path, platform);
+  return arg + (powershellOnly ? POWERSHELL_ONLY : "");
+}
+
 /** `text` as one command-line argument: as is when plain, else quoted for this platform. */
 export function quotedArg(text: string, platform: NodeJS.Platform): string {
   return /^[A-Za-z0-9_.-]+$/.test(text) ? text : commandArg(text, platform)[0];
 }
 
-/** `<prog> logout --forget-keys`, naming `path` when it is not the default token file. */
-export function forgetCommand(io: CliIo, path: string): string {
-  let command = `${PROG} logout`;
-  if (path !== defaultTokenFilePath(io.env, io.platform, io.home, io.cwd)) {
-    command += ` --token-file ${commandArg(path, io.platform)[0]}`;
+/** A command to print, and whether an argument in it is quoted for PowerShell only. */
+export interface Printed {
+  readonly text: string;
+  readonly powershellOnly: boolean;
+}
+
+/** `<prog> logout [--sandbox] --forget-keys`, naming `path` when it is not the environment's default token file. */
+export function forgetCommand(
+  io: CliIo,
+  path: string,
+  environment: Environment = "production",
+): Printed {
+  let text = command(environment, "logout");
+  let powershellOnly = false;
+  if (path !== defaultTokenFilePath(io.env, io.platform, io.home, io.cwd, environment)) {
+    const [arg, onlyPowerShell] = commandArg(path, io.platform);
+    text += ` --token-file ${arg}`;
+    powershellOnly = onlyPowerShell;
   }
-  return `${command} --forget-keys`;
+  return { text: `${text} --forget-keys`, powershellOnly };
+}
+
+/**
+ * `` `command [--client-id ID]` ``, then ` (PowerShell)` when an argument in it is quoted for
+ * PowerShell only (sdk-behaviour 6.8).
+ */
+export function backticked(
+  printed: Printed,
+  clientId: string | undefined,
+  platform: NodeJS.Platform,
+): string {
+  let text = printed.text;
+  let powershellOnly = printed.powershellOnly;
+  if (clientId !== undefined) {
+    const plain = /^[A-Za-z0-9_.-]+$/.test(clientId);
+    const [arg, onlyPowerShell] = plain ? [clientId, false] : commandArg(clientId, platform);
+    text += ` --client-id ${arg}`;
+    powershellOnly = powershellOnly || onlyPowerShell;
+  }
+  return `\`${text}\`` + (powershellOnly ? POWERSHELL_ONLY : "");
 }
 
 /** Whether the keys path holds another program's file (`false` when that cannot be told). */
@@ -113,8 +179,14 @@ export function foreignKeyFile(keysPath: string): boolean {
   }
 }
 
-/** Why the keys file is refused: a link to another environment's keys file, else `null`. */
-export function otherEnvironmentKeys(keysPath: string): string | null {
+/**
+ * Why the keys file of `environment` is refused: a link to another environment's keys file
+ * (`credentials.json` or `<env>-credentials.json` other than its own name), else `null`.
+ */
+export function otherEnvironmentKeys(
+  keysPath: string,
+  environment: Environment = "production",
+): string | null {
   let real: string;
   try {
     real = realpathSync(keysPath);
@@ -122,7 +194,10 @@ export function otherEnvironmentKeys(keysPath: string): string | null {
     return null; // not there (yet): nothing to follow
   }
   const name = nodePath.basename(real).toLowerCase();
-  if (name !== KEY_FILE_NAME && name.endsWith(`-${KEY_FILE_NAME}`)) {
+  if (
+    name !== keyFileName(environment) &&
+    (name === KEY_FILE_NAME || name.endsWith(`-${KEY_FILE_NAME}`))
+  ) {
     return (
       `${keysPath} is a link to another environment's saved keys (${nodePath.basename(real)}); ` +
       "remove the link (each environment keeps its own keys)."
@@ -162,6 +237,27 @@ function ask(io: CliIo, question: string, echo: boolean): Promise<string | null>
   return interruptible(io.prompt(question, { echo }), io.interrupt);
 }
 
+/** `Client id: `, in the sandbox `Sandbox client id: ` (sdk-behaviour 6.6). */
+function promptText(environment: Environment, label: string): string {
+  const text = environment === "sandbox" ? `sandbox ${label}` : label;
+  return `${text[0]?.toUpperCase() ?? ""}${text.slice(1)}: `;
+}
+
+/**
+ * In a sandbox login, on stderr, right before `wanted` is asked for: its production variable when
+ * that is set (not blank). Presence only; the production value is never read into anything or
+ * shown.
+ */
+function nameIgnoredProductionVariable(
+  io: CliIo,
+  wanted: "clientId" | "appKey" | "secretKey",
+): void {
+  const ignored = VARIABLES.production[wanted];
+  if ((io.env[ignored] ?? "").trim() !== "") {
+    io.stderr(`${ignored} is ignored in the sandbox; set ${VARIABLES.sandbox[wanted]}`);
+  }
+}
+
 function nonBlankEnv(io: CliIo, name: string): string | null {
   const value = io.env[name];
   return value === undefined || value === "" ? null : value;
@@ -186,13 +282,15 @@ async function resolveKeys(
   clientId: string,
   keysPath: string,
   appKeyOption: string | undefined,
-  forget: string,
+  forget: Printed,
+  environment: Environment,
+  beforePrompt?: (name: "appKey" | "secretKey") => void,
 ): Promise<Keys> {
   const found: Record<"appKey" | "secretKey", { value: string; source: Source } | null> = {
     appKey: appKeyOption === undefined ? null : { value: appKeyOption, source: "typed" },
     secretKey: null,
   };
-  const names = { appKey: "TRADESMART_APP_KEY", secretKey: "TRADESMART_SECRET_KEY" } as const;
+  const names = VARIABLES[environment];
   for (const name of ["appKey", "secretKey"] as const) {
     const value = nonBlankEnv(io, names[name]);
     if (found[name] === null && value !== null) found[name] = { value, source: "environment" };
@@ -219,7 +317,8 @@ async function resolveKeys(
       }
       throw new UsageError(
         `Cannot log in with saved keys: ${error.message}. Remove that file with ` +
-          `\`${forget}\` (it removes every saved key there and the saved login), ` +
+          `${backticked(forget, undefined, io.platform)} (it removes every saved key there and ` +
+          "the saved login), " +
           `or set ${names.appKey} and ${names.secretKey}.`,
       );
     }
@@ -227,11 +326,8 @@ async function resolveKeys(
   const labels = { appKey: "app key", secretKey: "secret key" } as const;
   for (const name of ["appKey", "secretKey"] as const) {
     if (found[name] !== null) continue;
-    const typed = await ask(
-      io,
-      `${labels[name][0]?.toUpperCase() ?? ""}${labels[name].slice(1)}: `,
-      false,
-    );
+    beforePrompt?.(name);
+    const typed = await ask(io, promptText(environment, labels[name]), false);
     if (typed === null) {
       const how = name === "appKey" ? `pass --app-key or set ${names[name]}` : `set ${names[name]}`;
       throw new UsageError(`No ${labels[name]} given: ${how}.`);
@@ -255,12 +351,12 @@ function savedWhat(keys: Keys): string {
 }
 
 /** After a failed login: the saved keys may be wrong; say how to forget them (no loop). */
-function savedKeysHint(io: CliIo, keys: Keys, clientId: string, keysPath: string, forget: string) {
+function savedKeysHint(io: CliIo, keys: Keys, clientId: string, keysPath: string, forget: Printed) {
   if (!anySaved(keys)) return;
   io.stderr(
     `The keys saved for ${clientId} in ${keysPath} were used. If they are wrong or were ` +
       `changed on the API Dashboard, forget them with ` +
-      `\`${forget} --client-id ${quotedArg(clientId, io.platform)}\` and log in again.`,
+      `${backticked(forget, clientId, io.platform)} and log in again.`,
   );
 }
 
@@ -270,7 +366,7 @@ async function rememberKeys(
   keys: Keys,
   clientId: string,
   keysPath: string,
-  forget: string,
+  forget: Printed,
 ): Promise<void> {
   const given: { appKey?: string; secretKey?: string } = {};
   if (keys.appKeySource === "typed") given.appKey = keys.appKey;
@@ -293,7 +389,7 @@ async function rememberKeys(
     `Saved the ${what} for ${clientId} to ${keysPath} (readable only by you, not encrypted); ` +
       "the next login uses them.",
   );
-  io.stdout(`Forget them with \`${forget} --client-id ${quotedArg(clientId, io.platform)}\`.`);
+  io.stdout(`Forget them with ${backticked(forget, clientId, io.platform)}.`);
 }
 
 // ----- the code ----------------------------------------------------------------------------
@@ -307,9 +403,14 @@ async function pasteCode(io: CliIo): Promise<string | null> {
 }
 
 /** The authorisation code: browser + local callback first, then a pasted code or URL. */
-async function receiveCode(io: CliIo, url: string, command: LoginCommand): Promise<string | null> {
-  const { port, listenHost } = command;
-  if (command.noBrowser) {
+async function receiveCode(
+  io: CliIo,
+  url: string,
+  options: LoginCommand,
+  loginText: string,
+): Promise<string | null> {
+  const { port, listenHost } = options;
+  if (options.noBrowser) {
     io.stdout("Open this URL in a browser and log in:");
     io.stdout(url);
     return pasteCode(io);
@@ -335,7 +436,7 @@ async function receiveCode(io: CliIo, url: string, command: LoginCommand): Promi
       io.stderr(
         `Cannot use port ${String(port)}: another program is listening on ` +
           `${listenHost}:${String(port)}, so the redirect after the login would reach it. The ` +
-          `browser is not opened. Stop that program and run \`${PROG} login\` again, or open ` +
+          `browser is not opened. Stop that program and run \`${loginText}\` again, or open ` +
           "the URL below, log in and paste the code from the address bar.",
       );
     } else {
@@ -366,7 +467,7 @@ async function receiveCode(io: CliIo, url: string, command: LoginCommand): Promi
       const code = await server.waitForCode(timeout, io.interrupt);
       if (code !== null) return code;
       io.stderr(
-        `No redirect received in time. If no browser opened, run \`${PROG} login --no-browser\`.`,
+        `No redirect received in time. If no browser opened, run \`${loginText} --no-browser\`.`,
       );
     }
   } finally {
@@ -375,7 +476,7 @@ async function receiveCode(io: CliIo, url: string, command: LoginCommand): Promi
   return pasteCode(io);
 }
 
-// ----- the command -------------------------------------------------------------------------
+// ----- the command ---------------------------------------------------------------------------
 
 async function setting(
   io: CliIo,
@@ -383,12 +484,13 @@ async function setting(
   envName: string,
   label: string,
   flag: string,
+  environment: Environment,
   beforeAsk?: () => void,
 ): Promise<string> {
   let result = value ?? nonBlankEnv(io, envName);
   if (result === null) {
     beforeAsk?.();
-    result = await ask(io, `${label[0]?.toUpperCase() ?? ""}${label.slice(1)}: `, true);
+    result = await ask(io, promptText(environment, label), true);
     if (result === null) {
       throw new UsageError(`No ${label} given: pass ${flag} or set ${envName}.`);
     }
@@ -398,12 +500,41 @@ async function setting(
   return result;
 }
 
-/** Run `login`; returns the exit code. */
-export async function login(io: CliIo, command: LoginCommand): Promise<ExitCode> {
-  const path = tokenFileOf(io, command.tokenFile);
-  const keysPath = keyFilePath(path);
-  const forget = forgetCommand(io, path);
-  const problem = otherEnvironmentKeys(keysPath);
+/** How `TRADESMART_ENVIRONMENT` took part in choosing the command's environment. */
+export interface ChosenBy {
+  /** The variable decided (no `--sandbox`). */
+  variable: boolean;
+  /** The variable is set (not blank), with or without `--sandbox`. */
+  variableSet: boolean;
+}
+
+/** Run `login` in `environment`; returns the exit code. */
+export async function login(
+  io: CliIo,
+  options: LoginCommand,
+  environment: Environment = "production",
+  chosenBy: ChosenBy = { variable: false, variableSet: false },
+): Promise<ExitCode> {
+  const names = VARIABLES[environment];
+  const loginText = loginCommand(environment);
+  const sandbox = environment === "sandbox";
+  if (sandbox) {
+    io.stdout(SANDBOX_FIRST_LINE);
+    if (chosenBy.variable) io.stdout(VARIABLE_NOTE);
+  }
+  const path = tokenFileOf(io, options.tokenFile, environment);
+  // Never replace the other environment's login (sdk-behaviour 6.8): before any prompt or request.
+  const refusal = refuseSave(path, environment, {
+    pathArg: pathArg(path, io.platform),
+    variableSet: chosenBy.variableSet,
+  });
+  if (refusal !== null) {
+    io.stderr(refusal);
+    return 2;
+  }
+  const keysPath = keyFilePath(path, environment);
+  const forget = forgetCommand(io, path, environment);
+  const problem = otherEnvironmentKeys(keysPath, environment);
   if (problem !== null) {
     io.stderr(`Cannot use the saved keys: ${problem}`);
     return 2;
@@ -415,17 +546,36 @@ export async function login(io: CliIo, command: LoginCommand): Promise<ExitCode>
   try {
     clientId = await setting(
       io,
-      command.clientId,
-      "TRADESMART_CLIENT_ID",
+      options.clientId,
+      names.clientId,
       "client id",
       "--client-id",
-      firstLogin
-        ? () => {
-            io.stdout(`No TradeSmart account yet? Open one at ${signupUrl("cli")}`);
+      environment,
+      () => {
+        // A production variable the sandbox ignores is named right before its value is asked for.
+        if (sandbox) nameIgnoredProductionVariable(io, "clientId");
+        if (firstLogin) {
+          io.stdout(
+            sandbox
+              ? SANDBOX_ACCESS_HINT
+              : `No TradeSmart account yet? Open one at ${signupUrl("cli")}`,
+          );
+        }
+      },
+    );
+    keys = await resolveKeys(
+      io,
+      clientId,
+      keysPath,
+      options.appKey,
+      forget,
+      environment,
+      sandbox
+        ? (name) => {
+            nameIgnoredProductionVariable(io, name);
           }
         : undefined,
     );
-    keys = await resolveKeys(io, clientId, keysPath, command.appKey, forget);
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
     io.stderr(error.message);
@@ -437,14 +587,15 @@ export async function login(io: CliIo, command: LoginCommand): Promise<ExitCode>
   const client = new TradeSmart(clientId, {
     appKey: keys.appKey,
     secretKey: keys.secretKey,
-    ...(io.config === undefined ? {} : { config: io.config }),
+    // The environment decides the login page and the REST host (sandbox: its own addresses).
+    config: { ...io.config, environment },
     ...(io.httpDispatcher === undefined ? {} : { httpDispatcher: io.httpDispatcher }),
   });
   let token;
   try {
-    const code = await receiveCode(io, client.loginUrl(), command);
+    const code = await receiveCode(io, client.loginUrl(), options, loginText);
     if (code === null) {
-      io.stderr(`No authorisation code received; run \`${PROG} login\` again.`);
+      io.stderr(`No authorisation code received; run \`${loginText}\` again.`);
       savedKeysHint(io, keys, clientId, keysPath, forget);
       return 1;
     }
@@ -473,11 +624,11 @@ export async function login(io: CliIo, command: LoginCommand): Promise<ExitCode>
   }
   clientId = token.userId ?? token.accountId ?? clientId; // the server's spelling
   try {
-    await writeTokenFile(path, { clientId, accessToken: token });
+    await writeTokenFile(path, { clientId, accessToken: token, environment });
   } catch (error) {
     io.stderr(
       `Logged in, but the token could not be saved to ${path} (${errnoReason(error)}). ` +
-        `Choose another file with --token-file PATH and run \`${PROG} login\` again ` +
+        `Choose another file with --token-file PATH and run \`${loginText}\` again ` +
         "(the login code is single-use).",
     );
     return 1;
@@ -487,28 +638,32 @@ export async function login(io: CliIo, command: LoginCommand): Promise<ExitCode>
     .slice(0, 16)
     .replace("T", " ");
   // Server text (`uname`, `uid`) reaches the terminal without ESC or another control character.
+  const who =
+    `${cleanServerText(token.uname ?? clientId)} ` +
+    `(${cleanServerText(token.userId ?? clientId)})`;
   io.stdout(
-    `Logged in as ${cleanServerText(token.uname ?? clientId)} ` +
-      `(${cleanServerText(token.userId ?? clientId)}).`,
+    environment === "sandbox" ? `Logged in to the SANDBOX as ${who}.` : `Logged in as ${who}.`,
   );
   io.stdout(
     `The token is valid until ${expires} IST (TradeSmart tokens expire daily at 06:00 IST).`,
   );
-  let logout = `${PROG} logout`;
+  let logout = command(environment, "logout");
   let note = "";
-  if (path === defaultTokenFilePath(io.env, io.platform, io.home, io.cwd)) {
-    io.stdout(`Saved to ${path}; TradeSmart.fromEnv() uses it.`);
+  // In the sandbox, say what makes fromEnv() use the sandbox login (sdk-behaviour 6.6).
+  const when = sandbox ? ` ${SANDBOX_FROM_ENV_WHEN}` : "";
+  if (path === defaultTokenFilePath(io.env, io.platform, io.home, io.cwd, environment)) {
+    io.stdout(`Saved to ${path}; TradeSmart.fromEnv() uses it${when}.`);
   } else {
     io.stdout(
-      `Saved to ${path}. For TradeSmart.fromEnv() to use this file, set ${ENV_VAR} in the ` +
-        "environment of your scripts:",
+      `Saved to ${path}. For TradeSmart.fromEnv() to use this file${when}, set ${names.tokenFile} ` +
+        "in the environment of your scripts:",
     );
-    for (const line of envHints(path, io.platform)) io.stdout(`  ${line}`);
+    for (const line of envHints(path, io.platform, names.tokenFile)) io.stdout(`  ${line}`);
     const [arg, powershellOnly] = commandArg(path, io.platform);
     logout += ` --token-file ${arg}`;
-    note = powershellOnly ? " (PowerShell)" : "";
+    note = powershellOnly ? POWERSHELL_ONLY : "";
   }
   io.stdout(`Remove the saved login with \`${logout}\`${note}.`);
-  if (!command.noSaveKeys) await rememberKeys(io, keys, clientId, keysPath, forget);
+  if (!options.noSaveKeys) await rememberKeys(io, keys, clientId, keysPath, forget);
   return 0;
 }

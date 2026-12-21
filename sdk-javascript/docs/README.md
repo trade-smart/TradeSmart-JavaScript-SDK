@@ -16,8 +16,8 @@ implemented (Greeks, analytics, the login command and the offline broker include
    an API key with your static IP and the Redirect URL `http://127.0.0.1:8080/callback`. The dashboard
    shows an **App ID**; that is the **App Key** of this SDK.
 2. **Install:** `npm install tradesmart` (Node.js 22.19 or newer).
-3. **Log in** once a day (the token is valid until 06:00 IST) with `npx tradesmart login`; the
-   Python SDK shares the saved login.
+3. **Log in** once a day (the token is valid until 06:00 IST) with `npx tradesmart login`; every
+   TradeSmart SDK shares the saved login.
 4. **Call the API** with `TradeSmart.fromEnv()`: no keys in your code.
 5. **Place, check, modify and cancel** your first order.
 
@@ -37,6 +37,7 @@ Step by step, with copy-paste code: **[Your first order in 10 minutes](getting-s
 | [Errors](errors.md)                           | The error tree, what each error carries, what "unknown" means, troubleshooting                                                                         |
 | [Configuration](configuration.md)             | Every `ClientConfig` setting, environment variables, the saved login, rate limits and retries, low latency                                             |
 | [Logging](logging.md)                         | Plugging in a logger, what is logged, how secrets are masked                                                                                           |
+| [The sandbox](sandbox.md)                     | TradeSmart's test environment: get access, log in with `--sandbox`, switch your code, go live, how it differs                                          |
 | [Testing your code](testing.md)               | The offline broker and its failure drills, mocking the REST calls, testing a stream, the SDK's own tests                                               |
 | [Reference](reference.md)                     | Every method, helper, enum, model and error in one page; known limitations                                                                             |
 | [Architecture](architecture.md)               | How the SDK is built                                                                                                                                   |

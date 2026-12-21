@@ -159,7 +159,7 @@ describe("connect (§9.1)", () => {
       accesstoken: TOKEN,
     });
     expect(server.last.headers["user-agent"]).toBe(headerUserAgent(config));
-    expect(server.last.headers["user-agent"]).toBe("tradesmart-javascript/2.3.0");
+    expect(server.last.headers["user-agent"]).toBe("tradesmart-javascript/2.4.0");
     expect(conn.reconnectCount).toBe(0);
   });
 
@@ -167,7 +167,7 @@ describe("connect (§9.1)", () => {
     const server = await startServer();
     const { conn } = make(server, { config: { userAgent: "my-app/1.0" } });
     await conn.connect();
-    expect(server.last.headers["user-agent"]).toBe("my-app/1.0 tradesmart-javascript/2.3.0");
+    expect(server.last.headers["user-agent"]).toBe("my-app/1.0 tradesmart-javascript/2.4.0");
   });
 
   it("accepts the live server's OK", async () => {
@@ -535,6 +535,27 @@ describe("a socket closed before the replay (§9.1, §9.5)", () => {
     expect(r.states).toEqual(["CONNECTING", "AUTHENTICATING", "CLOSED"]);
   });
 
+  it.each([
+    [
+      1000,
+      "WebSocket connection closed by the server (code 1000); reconnecting. " +
+        "If this repeats, another stream is probably using this login: " +
+        "TradeSmart keeps only the newest stream connection of a login",
+    ],
+    [1001, "WebSocket connection lost; reconnecting"],
+  ])("a close by the server with code %i is logged once as such", async (code, expected) => {
+    const server = await startServer();
+    const { logger, lines } = captureLogger();
+    const { conn } = make(server, { config: { logger } });
+    await conn.connect();
+    server.last.close(code);
+    await vi.waitFor(() => {
+      expect(conn.reconnectCount).toBe(1);
+    });
+    const losses = lines.filter((l) => l.level === "warn" && l.msg.includes("; reconnecting"));
+    expect(losses.map((l) => l.msg)).toEqual([expected]);
+  });
+
   it("during a reconnect it is a failed attempt: no CONNECTED, reconnectCount unchanged", async () => {
     const server = await startServer();
     const { conn, r } = make(server);
@@ -616,7 +637,7 @@ describe("reconnect (§9.5, §9.6)", () => {
       { t: "o", actid: CLIENT_ID },
       { t: "p", uid: CLIENT_ID },
     ]);
-    expect(server.last.headers["user-agent"]).toBe("tradesmart-javascript/2.3.0");
+    expect(server.last.headers["user-agent"]).toBe("tradesmart-javascript/2.4.0");
   });
 
   it("an abrupt disconnect also reconnects", async () => {
@@ -708,7 +729,11 @@ describe("reconnect (§9.5, §9.6)", () => {
     server.last.close();
     const error = await r.closed;
     expect(error).toBeInstanceOf(AuthenticationError);
-    expect(error?.message).toBe("WebSocket authentication rejected (s=bad  FAKE LOG  Bearer ***)");
+    // The reject names the stream's environment and host (sdk-behaviour 4.2).
+    expect(error?.message).toBe(
+      "WebSocket authentication rejected (s=bad  FAKE LOG  Bearer ***) " +
+        `(this stream: production, ${new URL(server.url).host})`,
+    );
     const stopped = lines.filter((l) => l.msg.startsWith("Stream stopped:"));
     expect(stopped).toHaveLength(1);
     expect(stopped[0]?.msg).not.toMatch(/[\r\n]/);

@@ -6,6 +6,7 @@ import * as index from "../../src/index.js";
 const PUBLIC_NAMES = [
   // client, stream, configuration
   "ClientConfig",
+  "SANDBOX_URLS",
   "TradeSmart",
   "TradeSmartStream",
   "VERSION",

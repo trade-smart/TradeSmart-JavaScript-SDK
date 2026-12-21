@@ -10,10 +10,10 @@ import {
   buildAuthorizeUrl,
   checkTokenText,
   computeChecksum,
-  LOGIN_HINT,
 } from "./auth.js";
-import { ClientConfig, type ClientConfigInit } from "./config.js";
-import { resolveFromEnv } from "./env.js";
+import { ClientConfig, type ClientConfigInit, type Environment } from "./config.js";
+import { resolveFromEnv, type MissingToken } from "./env.js";
+import { announce, authNote, effective, loginHint, resolve, sourceOf } from "./environments.js";
 import {
   APIError,
   AuthenticationError,
@@ -286,7 +286,7 @@ export class TradeSmart {
   readonly #appKey: string | null;
   readonly #secretKey: string | null;
   /** Why `fromEnv` found no usable token (never secret); used by the first call's error. */
-  #missingTokenReason: string | null = null;
+  #missingToken: MissingToken | null = null;
   readonly #transport: HttpTransport;
   readonly #ctx: CallContext;
   /** The root `tradesmart` logger (the GTT "acknowledged alert id differs" DEBUG line). */
@@ -298,7 +298,7 @@ export class TradeSmart {
       throw new ConfigurationError("client_id must not be empty");
     }
     this.clientId = clientId;
-    this.config = toConfig(options.config);
+    this.config = resolve(toConfig(options.config), { fromEnv: false });
     this.#token =
       options.accessToken === undefined || options.accessToken === null
         ? null
@@ -319,6 +319,7 @@ export class TradeSmart {
       transportLog: makeLog(config.logger, "tradesmart.transport"),
     };
     this.#log = makeLog(config.logger, "tradesmart");
+    announce(config);
     Object.defineProperty(this, CALL_CONTEXT, { value: this.#ctx, enumerable: false });
     Object.defineProperty(this, INSTRUMENTS_CONTEXT, {
       value: createInstrumentsContext(
@@ -337,9 +338,15 @@ export class TradeSmart {
    * built and the first authenticated call names the reason.
    */
   static fromEnv(options: FromEnvOptions = {}): TradeSmart {
-    const config = toConfig(options.config);
-    const resolved = resolveFromEnv(options.env ?? process.env, {
+    const env = options.env ?? process.env;
+    // `TRADESMART_ENVIRONMENT` is read here only (never by the constructor): the sandbox reads
+    // its own variables and saved login, production its own.
+    const unresolved = toConfig(options.config);
+    const config = resolve(unresolved, { fromEnv: true, env });
+    const resolved = resolveFromEnv(env, {
       kind: "client",
+      environment: effective(config),
+      source: sourceOf(unresolved, env),
       checkTokenExpiry: config.checkTokenExpiry,
     });
     const client = new TradeSmart(resolved.clientId, {
@@ -348,8 +355,13 @@ export class TradeSmart {
       secretKey: resolved.secretKey,
       config,
     });
-    client.#missingTokenReason = resolved.missingTokenReason;
+    client.#missingToken = resolved.missingToken;
     return client;
+  }
+
+  /** `"production"` or `"sandbox"`: where this client sends its calls. */
+  get environment(): Environment {
+    return effective(this.config);
   }
 
   /** The token used for authenticated calls (`null` when none is set). */
@@ -400,7 +412,7 @@ export class TradeSmart {
     try {
       token = await executeCall(this.#ctx, spec);
     } catch (error) {
-      throw sessionError(error);
+      throw sessionError(error, authNote(this.config, "client"));
     }
     this.setAccessToken(token);
     return token;
@@ -864,11 +876,11 @@ export class TradeSmart {
   }
 
   toString(): string {
-    return `TradeSmart(client_id=${this.clientId})`;
+    return `TradeSmart(client_id=${this.clientId}, environment=${this.environment})`;
   }
 
-  toJSON(): { clientId: string } {
-    return { clientId: this.clientId };
+  toJSON(): { clientId: string; environment: Environment } {
+    return { clientId: this.clientId, environment: this.environment };
   }
 
   [inspect.custom](): string {
@@ -879,18 +891,25 @@ export class TradeSmart {
   #bearer(): string {
     const token = this.#token;
     const text = token instanceof AccessToken ? token.accessToken.reveal() : token;
+    const hint = loginHint(this.environment);
     if (text === null || text === "") {
+      const build =
+        this.environment === "sandbox"
+          ? 'fromEnv() and environment: "sandbox" (or TRADESMART_ENVIRONMENT=sandbox)'
+          : "fromEnv()";
+      const missing = this.#missingToken;
+      // The login command at most once, the notes at the very end (sdk-behaviour 6.8).
       const message =
-        this.#missingTokenReason !== null
-          ? `No access token set: ${this.#missingTokenReason}; ${LOGIN_HINT} or call generateSession()`
+        missing !== null
+          ? `No access token set: ${missing.problem}${missing.tail} or call generateSession()${missing.note}`
           : "No access token set; call generateSession() or setAccessToken(), or " +
-            `${LOGIN_HINT} and build the client with fromEnv()`;
+            `${hint} and build the client with ${build}`;
       throw new AuthenticationError(message, { endpoint: "", httpStatus: null });
     }
     if (token instanceof AccessToken && this.config.checkTokenExpiry && token.isExpired()) {
       throw new AuthenticationError(
         `Access token expired at ${token.expiresAt.toISOString()} ` +
-          `(tokens are valid until 06:00 IST); log in again, e.g. ${LOGIN_HINT}`,
+          `(tokens are valid until 06:00 IST); log in again, e.g. ${hint}`,
         { endpoint: "", httpStatus: null },
       );
     }
@@ -900,14 +919,15 @@ export class TradeSmart {
 
 /**
  * A failed `GenAcsTok` as §6.3 says: an `APIError` becomes `AuthenticationError("GenAcsTok
- * failed: <emsg>")` (an `AuthenticationError` already reads so); an unknown outcome or an
+ * failed: <emsg>" + note)`, `note` the client's environment and host (§4.2; an
+ * `AuthenticationError` the reply produced already reads so); an unknown outcome or an
  * unparseable success means the single-use code is spent; provably-unsent failures keep their
  * types. No cause is chained.
  */
-function sessionError(error: unknown): unknown {
+function sessionError(error: unknown, note: string): unknown {
   if (error instanceof AuthenticationError) return error;
   if (error instanceof APIError) {
-    return new AuthenticationError(failureMessage("GenAcsTok", error.emsg), {
+    return new AuthenticationError(failureMessage("GenAcsTok", error.emsg) + note, {
       endpoint: error.endpoint,
       httpStatus: error.httpStatus,
       emsg: error.emsg,

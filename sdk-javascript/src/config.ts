@@ -8,6 +8,21 @@ const HH_MM = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 // Printable ASCII (space to ~): no control characters (CR/LF/tab/DEL) and no non-ASCII.
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 
+/** The two places a client can run: TradeSmart's live service, or its sandbox (UAT). */
+export type Environment = "production" | "sandbox";
+
+/**
+ * The sandbox addresses (sdk-behaviour 6.8). Use `environment: "sandbox"` instead of setting them
+ * by hand: the switch also changes the saved login, the variables and the login command.
+ * `scriptMasterBaseUrl` is the production script master, which the sandbox shares.
+ */
+export const SANDBOX_URLS = Object.freeze({
+  baseUrl: "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+  wsUrl: "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/",
+  authorizeUrl: "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+  scriptMasterBaseUrl: "https://v2api.tradesmartonline.in",
+});
+
 /** Every setting is optional; `undefined` means "not given" and keeps the default. */
 export interface ClientConfigInit {
   baseUrl?: string | undefined;
@@ -59,6 +74,12 @@ export interface ClientConfigInit {
   scriptMasterRecheckMinutes?: number | undefined;
   /** A non-empty path or `null` (the user cache folder). A leading `~` is expanded by the user of the setting. */
   instrumentsDir?: string | null | undefined;
+  /**
+   * `"production"` or `"sandbox"`. Not set: production, or, in `fromEnv`, what `TRADESMART_ENVIRONMENT`
+   * names. In the sandbox every address left at its production default is replaced when the client
+   * is built.
+   */
+  environment?: Environment | undefined;
   /** Where the library logs; default is a no-op logger. */
   logger?: Logger | undefined;
 }
@@ -94,11 +115,15 @@ const DEFAULTS = {
   scriptMasterRecheckMinutes: 15,
   instrumentsDir: null,
   logger: noopLogger,
+  environment: undefined,
 } as const satisfies Resolved;
 
 type Resolved = {
-  -readonly [K in keyof ClientConfigInit]-?: Exclude<ClientConfigInit[K], undefined>;
-};
+  -readonly [K in Exclude<keyof ClientConfigInit, "environment">]-?: Exclude<
+    ClientConfigInit[K],
+    undefined
+  >;
+} & { environment: Environment | undefined };
 
 /** The setting name in the messages: the contract's snake_case. */
 function snake(name: string): string {
@@ -145,6 +170,8 @@ export class ClientConfig {
   readonly scriptMasterRecheckMinutes!: number;
   readonly instrumentsDir!: string | null;
   readonly logger!: Logger;
+  /** `undefined` until a client or stream is built: then `"production"` or `"sandbox"`. */
+  readonly environment!: Environment | undefined;
 
   private constructor(values: Resolved) {
     Object.assign(this, values);
@@ -157,13 +184,24 @@ export class ClientConfig {
     for (const [key, value] of Object.entries(init)) {
       if (!Object.hasOwn(DEFAULTS, key))
         throw new ConfigurationError(`unknown setting ${snake(key)}`);
-      if (value !== undefined) values[key] = value;
+      // `environment: null` means not set, like `undefined` (contract 12).
+      if (value === undefined || (key === "environment" && value === null)) continue;
+      values[key] = value;
     }
     const c = values as Resolved;
     validate(c);
     c.baseUrl = c.baseUrl.replace(/\/+$/, "");
     return new ClientConfig(c);
   }
+}
+
+/**
+ * The settings of `config` as an init object, to build a changed copy:
+ * `ClientConfig.create({ ...configInit(config), readTimeout: 20 })`. Internal (not exported from
+ * the package).
+ */
+export function configInit(config: ClientConfig): ClientConfigInit {
+  return Object.assign({}, config);
 }
 
 const SDK_TOKEN = `tradesmart-javascript/${VERSION}`;
@@ -182,6 +220,10 @@ function fail(message: string): never {
 }
 
 function validate(c: Resolved): void {
+  const environment: unknown = c.environment;
+  if (environment !== undefined && environment !== "production" && environment !== "sandbox") {
+    fail("environment must be 'production' or 'sandbox'");
+  }
   for (const name of [
     "baseUrl",
     "wsUrl",

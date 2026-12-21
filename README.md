@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.3.0/sdk-javascript/docs/assets/tradesmart-logo-dark.svg">
-    <img src="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.3.0/sdk-javascript/docs/assets/tradesmart-logo.svg" alt="TradeSmart" width="240">
+    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.4.0/sdk-javascript/docs/assets/tradesmart-logo-dark.svg">
+    <img src="https://cdn.jsdelivr.net/gh/trade-smart/TradeSmart-JavaScript-SDK@v2.4.0/sdk-javascript/docs/assets/tradesmart-logo.svg" alt="TradeSmart" width="240">
   </picture>
 </p>
 
@@ -11,7 +11,7 @@ The official JavaScript and TypeScript SDK for the
 [TradeSmart API V2](https://apidocs.tradesmartonline.in/v2/), from TradeSmart Fintech Securities
 Limited. Log in, read your account, find instruments, place and manage orders, and stream live prices
 and order updates from Node.js; option Greeks and analytics; an offline broker for tests. Version
-**2.3.0**. **TradeSmart SDK behaviour 2.0 — full.**
+**2.4.0**. **TradeSmart SDK behaviour 2.0 — full.**
 
 ## Install
 
@@ -31,8 +31,8 @@ No TradeSmart account yet? [Open one online](https://signup.tradesmartonline.in/
 ## Quick start
 
 Log in once a day (the token is valid until 06:00 IST) with `npx tradesmart login`, or set `TRADESMART_CLIENT_ID` and
-`TRADESMART_ACCESS_TOKEN`. The command saves the same login file the Python SDK's login
-command writes, so one login serves both
+`TRADESMART_ACCESS_TOKEN`. The command saves the same login file every TradeSmart SDK's login
+command writes (Python, JavaScript, Java, .NET, Go and Rust), so one login serves all of them
 ([details](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/getting-started.md#3-log-in-once-a-day)).
 Then (_illustrative_):
 
@@ -54,6 +54,9 @@ try {
   API access, login, and a first order placed, checked, modified and cancelled.
 - **[User guide](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/README.md)**:
   orders (GTT and OCO orders too), streaming, instruments, errors, configuration and reference.
+- **[The sandbox](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/sdk-javascript/docs/sandbox.md)**:
+  try your program on TradeSmart's test environment first (`npx tradesmart login --sandbox`,
+  `{ config: { environment: "sandbox" } }`).
 - **[Examples](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/tree/main/sdk-javascript/examples)**:
   runnable scripts.
 - **[`docs/`](https://github.com/trade-smart/TradeSmart-JavaScript-SDK/blob/main/docs/README.md)**:

@@ -6,7 +6,7 @@ import { MockAgent } from "undici";
 import { afterEach, describe, expect, it } from "vitest";
 import { AccessToken, computeChecksum } from "../../src/auth.js";
 import { TradeSmart } from "../../src/client.js";
-import { ClientConfig } from "../../src/config.js";
+import { ClientConfig, configInit } from "../../src/config.js";
 import {
   APIError,
   AuthenticationError,
@@ -114,7 +114,10 @@ describe("construction and the token rules (§2.2, §6.3)", () => {
 
   it("accepts a ClientConfig or its init object", () => {
     const config = ClientConfig.create({ maxRetries: 0 });
-    expect(new TradeSmart("TEST123", { config }).config).toBe(config);
+    // The client keeps the resolved config (its environment set); a resolved one is kept as is.
+    const built = new TradeSmart("TEST123", { config }).config;
+    expect(built).toEqual({ ...configInit(config), environment: "production" });
+    expect(new TradeSmart("TEST123", { config: built }).config).toBe(built);
     expect(new TradeSmart("TEST123", { config: { maxRetries: 1 } }).config.maxRetries).toBe(1);
   });
 
@@ -130,7 +133,7 @@ describe("construction and the token rules (§2.2, §6.3)", () => {
       expect(text).not.toContain("synthetic-app-key");
       expect(text).not.toContain("synthetic-secret");
     }
-    expect(String(client)).toBe("TradeSmart(client_id=TEST123)");
+    expect(String(client)).toBe("TradeSmart(client_id=TEST123, environment=production)");
   });
 });
 
@@ -164,7 +167,7 @@ describe("authentication before every call (§6.3)", () => {
     const s = scripted([{ body: '{"stat":"Ok"}' }]);
     await s.client.request("Limits", {}, { stateChanging: false });
     expect(s.headers[0]?.["authorization"]).toBe(`Bearer ${TOKEN}`);
-    expect(s.headers[0]?.["user-agent"]).toBe("tradesmart-javascript/2.3.0");
+    expect(s.headers[0]?.["user-agent"]).toBe("tradesmart-javascript/2.4.0");
   });
 });
 
@@ -794,7 +797,9 @@ describe("generateSession (§6.1, §6.3)", () => {
     const s = sessionClient([{ status, body }]);
     const err = await caught(s.client.generateSession("synthetic-code"));
     expect(err).toBeInstanceOf(AuthenticationError);
-    expect((err as Error).message).toBe(message);
+    // Followed by the client's environment and host (sdk-behaviour 4.2, 6.4).
+    const note = ` (this client: production, ${new URL(s.client.config.baseUrl).host})`;
+    expect((err as Error).message).toBe(message + note);
     expect(s.hits).toBe(1);
   });
 

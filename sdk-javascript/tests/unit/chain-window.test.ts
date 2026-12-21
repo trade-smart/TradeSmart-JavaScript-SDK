@@ -204,13 +204,23 @@ describe("seriesContracts", () => {
       },
     ];
     const idx = buildContractIndex(bfo);
-    expect(() => seriesContracts(idx, "BFO", "SENSEX", null, DEC2_CLOSE)).toThrow(/BSXOPT/);
-    expect(() => seriesContracts(idx, "BFO", "SENSEX", null, DEC2_CLOSE)).not.toThrow(/BSXFUT/);
     const { contracts } = seriesContracts(idx, "BFO", "BSXOPT", null, DEC2_CLOSE);
     expect(contracts.map((c) => [c.strike.toString(), c.optionType, c.key])).toEqual([
       ["85000", "CE", "BFO|800"],
       ["85000", "PE", "BFO|801"],
     ]);
+  });
+
+  it("cleans the common names and codes a BFO error lists", () => {
+    const rows = [
+      {
+        ...nfo("S\u202EX26DEC100CE", "31-DEC-2026", "100", "CE", "101", "S\u0085OPT"),
+        Exchange: "BFO",
+      },
+    ];
+    expect(() => seriesContracts(buildContractIndex(rows), "BFO", "SENSEX", null, NOV28)).toThrow(
+      /starting with "S": S X \(S OPT\)$/,
+    );
   });
 
   it("does not take another exchange's rows of the same Symbol", () => {

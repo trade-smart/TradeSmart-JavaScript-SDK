@@ -63,7 +63,7 @@ export type {
 } from "./models/index.js";
 export { isOco, ocoSides } from "./models/index.js";
 export { noopLogger, type LogContext, type Logger, type LoggerName } from "./lib/log.js";
-export { ClientConfig, type ClientConfigInit } from "./config.js";
+export { ClientConfig, SANDBOX_URLS, type ClientConfigInit, type Environment } from "./config.js";
 export { roundToTick } from "./lib/tick.js";
 export { AccessToken, buildAuthorizeUrl, computeChecksum } from "./auth.js";
 export {

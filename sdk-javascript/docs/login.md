@@ -1,8 +1,9 @@
 # The login command
 
 `npx tradesmart` logs you in once a day and saves the day's access token, so that
-`TradeSmart.fromEnv()` finds it. It writes the same files as the Python SDK's
-`python -m tradesmart login`: the same folder, names and format, so one login serves both SDKs.
+`TradeSmart.fromEnv()` finds it. It writes the same files as every TradeSmart SDK's
+login command (Python, JavaScript, Java, .NET, Go and Rust): the same folder, names and format, so one
+login serves all of them.
 
 ```bash
 npx tradesmart login        # the default command: plain `npx tradesmart` does the same
@@ -14,6 +15,15 @@ Once the package is installed in a project, the command is `tradesmart` (`npx tr
 You need your Client ID, the App Key and the Secret Key of your API app, and `http://127.0.0.1:8080/callback`
 registered as the Redirect URL
 ([Get API access](getting-started.md#1-get-api-access)).
+
+## The sandbox
+
+`--sandbox` (on `login`, `token-path` and `logout`; or `TRADESMART_ENVIRONMENT=sandbox`) works against
+TradeSmart's sandbox instead of your live account: its login page, `sandbox-token.json`,
+`sandbox-credentials.json` and only the `TRADESMART_SANDBOX_*` variables. It never saves over or removes
+a production login, and the other way round: the refusal names the logout command that removes that file
+(followed by `(PowerShell)` when its path is quoted for PowerShell only, and by
+`(unset TRADESMART_ENVIRONMENT first)` while that variable is set). See [The sandbox](sandbox.md).
 
 ## What `login` does
 
@@ -41,16 +51,17 @@ failed or was cancelled, `2` a usage or configuration error.
 
 ## Options
 
-| Option              | Applies to    | What it does                                                                                                     |
-| ------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `--token-file PATH` | all           | Use this token file instead of `TRADESMART_TOKEN_FILE` or the per-user default                                   |
-| `--client-id ID`    | login, logout | Your Client ID (else `TRADESMART_CLIENT_ID`, else a prompt)                                                      |
-| `--app-key KEY`     | login         | Your App Key. Prefer `TRADESMART_APP_KEY` or the prompt: command-line arguments are visible to other local users |
-| `--port PORT`       | login         | The port of the redirect URL (1 to 65535, default 8080); it must match the registered Redirect URL               |
-| `--listen-host IP`  | login         | The IPv4 address the callback server binds (default `127.0.0.1`); see Docker below                               |
-| `--no-browser`      | login         | Do not open a browser or listen: print the URL and ask for the code                                              |
-| `--no-save-keys`    | login         | Do not save the keys typed at the prompt (or given with `--app-key`)                                             |
-| `--forget-keys`     | logout        | Also remove the saved keys: of `--client-id` only, or of every Client ID without it                              |
+| Option              | Applies to    | What it does                                                                                                                                                     |
+| ------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--token-file PATH` | all           | Use this token file instead of `TRADESMART_TOKEN_FILE` (`TRADESMART_SANDBOX_TOKEN_FILE` with `--sandbox`) or the per-user default                                |
+| `--sandbox`         | all           | Use the TradeSmart sandbox, not your live account: its login page, token file, saved keys and variables                                                          |
+| `--client-id ID`    | login, logout | Your Client ID (else `TRADESMART_CLIENT_ID`, with `--sandbox` `TRADESMART_SANDBOX_CLIENT_ID`, else a prompt)                                                     |
+| `--app-key KEY`     | login         | Your App Key. Prefer `TRADESMART_APP_KEY` (`TRADESMART_SANDBOX_APP_KEY` with `--sandbox`) or the prompt: command-line arguments are visible to other local users |
+| `--port PORT`       | login         | The port of the redirect URL (1 to 65535, default 8080); it must match the registered Redirect URL                                                               |
+| `--listen-host IP`  | login         | The IPv4 address the callback server binds (default `127.0.0.1`); see Docker below                                                                               |
+| `--no-browser`      | login         | Do not open a browser or listen: print the URL and ask for the code                                                                                              |
+| `--no-save-keys`    | login         | Do not save the keys typed at the prompt (or given with `--app-key`)                                                                                             |
+| `--forget-keys`     | logout        | Also remove the saved keys: of `--client-id` only, or of every Client ID without it                                                                              |
 
 The Secret Key comes only from `TRADESMART_SECRET_KEY`, the saved keys or the no-echo prompt, never from
 an option.
@@ -97,8 +108,26 @@ docker compose run --rm --service-ports login --client-id YOUR_CLIENT_ID
 
 Inside the container the callback server listens on `0.0.0.0` (`--listen-host`) so the published port
 reaches it; the Redirect URL stays `http://127.0.0.1:8080/callback`. The service keeps the login in the
-`tradesmart-login` volume, shared with the Python SDK's compose project and the other services here. Any non-loopback `--listen-host` prints a warning, and only
+`tradesmart-login` volume, shared with the Python SDK's compose project and the `dev` service. Any non-loopback `--listen-host` prints a warning, and only
 an IPv4 address is accepted.
+
+For the [sandbox](sandbox.md), add `--sandbox` (with your sandbox user id):
+
+```bash
+docker compose run --rm --service-ports login --sandbox --client-id YOUR_SANDBOX_USER_ID
+```
+
+The container sees only the variables the compose file passes to it; the `login` service passes
+`TRADESMART_ENVIRONMENT` and the sandbox client id, App Key, Secret Key and access token variables (when set on
+your machine), as well as the production ones. A token-file variable names a path inside the container, so leave
+`TRADESMART_TOKEN_FILE` and `TRADESMART_SANDBOX_TOKEN_FILE` unset for the Docker login (the token goes to the
+Docker volume). The command asks for the sandbox App Key and Secret Key (the prompts start with `Sandbox`); its
+first line says `SANDBOX:` when it runs in the sandbox.
+
+Only the `login` service passes `TRADESMART_ENVIRONMENT` and the sandbox variables. In the `dev` service,
+select the sandbox in the config (`environment: "sandbox"`), pass `--sandbox` to `logout` and
+`token-path`, or add `-e TRADESMART_ENVIRONMENT` (and the sandbox variables, such as `-e TRADESMART_SANDBOX_CLIENT_ID`)
+to `docker compose run`.
 
 ## From code
 

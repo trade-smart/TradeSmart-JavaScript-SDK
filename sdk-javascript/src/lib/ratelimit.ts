@@ -42,6 +42,12 @@ const OPTION_CHAIN_WINDOWS: readonly Window[] = [
   [60, 60_000],
 ];
 
+/** The `tpseries` group (§3.4): 100 per second and 500 per minute. */
+const TPSERIES_WINDOWS: readonly Window[] = [
+  [100, 1000],
+  [500, 60_000],
+];
+
 /** The group name used in messages (§3.4: the orders group is `orders`, whatever the call). */
 const GROUP_NAMES: Readonly<Record<RateGroup, string>> = {
   orders: "orders",
@@ -140,7 +146,7 @@ export class RateLimiter {
         clock,
       ),
       quotes: new Limiter(quoteWindows, clock),
-      tpseries: new Limiter(quoteWindows, clock),
+      tpseries: new Limiter(TPSERIES_WINDOWS, clock),
       // Fixed (§3.4): not a ClientConfig setting, cannot be raised or turned off.
       option_chain: new Limiter(OPTION_CHAIN_WINDOWS, clock),
     };

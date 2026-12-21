@@ -11,6 +11,10 @@
 //
 //   node place-and-cancel-test-account.ts                                      # dry run
 //   node place-and-cancel-test-account.ts --i-understand-this-places-a-real-order
+//
+// Try it in the sandbox first (TradeSmart's test environment, not your live account): run
+// `npx tradesmart login --sandbox` once, then run the script with TRADESMART_ENVIRONMENT=sandbox set in
+// the same shell (see docs/sandbox.md). The first line it prints names the environment.
 import { randomBytes } from "node:crypto";
 import {
   Exchange,
@@ -36,6 +40,8 @@ const sleep = (ms: number): Promise<void> =>
   });
 
 const client = TradeSmart.fromEnv();
+// Before anything is sent: which account the order goes to.
+console.log(`Environment: ${client.environment} (REST ${client.config.baseUrl})`);
 try {
   // 1. Read the market: the token, the tick size and the last price.
   const matches = await client.searchInstruments("SBIN");

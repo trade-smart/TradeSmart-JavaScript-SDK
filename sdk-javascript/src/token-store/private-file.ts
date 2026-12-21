@@ -3,7 +3,7 @@
 // a private read (one open file: owner and mode are checked on that handle and the text is read
 // from it). Messages name the file, never its contents.
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import nodePath from "node:path";
 
@@ -64,6 +64,21 @@ export function privacyProblem(
 /** Longest file `recognise` reads; both files are far smaller. */
 const RECOGNISE_LIMIT = 1024 * 1024;
 
+/**
+ * Read from the open handle `fd`, from its start, at most `limit + 1` bytes. The bytes when the
+ * file holds `limit` or fewer, `null` when it holds more (too large).
+ */
+export function readAtMost(fd: number, limit: number): Buffer | null {
+  const buffer = Buffer.alloc(limit + 1);
+  let filled = 0;
+  while (filled < buffer.length) {
+    const count = readSync(fd, buffer, filled, buffer.length - filled, filled);
+    if (count === 0) break;
+    filled += count;
+  }
+  return filled > limit ? null : buffer.subarray(0, filled);
+}
+
 export type FileKind = "missing" | "ours" | "foreign";
 
 /**
@@ -88,9 +103,10 @@ export function recognise(path: string, ours: (data: unknown) => boolean): FileK
     if (!info.isFile() || info.size > RECOGNISE_LIMIT) return "foreign";
     let data: unknown;
     try {
-      data = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd)),
-      );
+      // Bounded too, in case the file grew after the size check.
+      const bytes = readAtMost(fd, RECOGNISE_LIMIT);
+      if (bytes === null) return "foreign";
+      data = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
     } catch {
       return "foreign";
     }

@@ -8,7 +8,7 @@
 // harness's account match passes.
 //
 // Run as `node tests/helpers/offline-driver.ts` (Node's native type stripping) against the BUILT
-// SDK (`../../dist`): the harness refuses to start it when dist is older than src.
+// SDK (`../../dist`), from the harness's driver store, which holds a build of exactly this source.
 //
 // Optional test controls (environment of this program only): OFFLINE_DRIVER_PLACE sets how new
 // orders are booked (`open`, `pending`, `reject`); OFFLINE_DRIVER_DRILL arms one failure for the

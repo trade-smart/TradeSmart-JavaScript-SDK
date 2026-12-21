@@ -5,7 +5,9 @@
 // This script runs against the offline broker, so it needs no account, keys or network and places
 // nothing real. With a real client (`TradeSmart.fromEnv()`) use a TEST ACCOUNT, and read
 // docs/orders.md ("OCO orders") first: a trigger that is already crossed fires at once and places a
-// real order.
+// real order. To try it against TradeSmart's sandbox instead of your live account, run
+// `npx tradesmart login --sandbox` and use `TradeSmart.fromEnv()` with TRADESMART_ENVIRONMENT=sandbox set
+// (see docs/sandbox.md); print `client.environment` before the first OCO.
 //
 //   node oco-exit.ts
 import assert from "node:assert/strict";

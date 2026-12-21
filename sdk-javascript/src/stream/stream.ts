@@ -6,9 +6,10 @@ import { inspect } from "node:util";
 import type { Dispatcher } from "undici";
 import { AccessToken } from "../auth.js";
 import type { TradeSmart } from "../client.js";
-import { ClientConfig, type ClientConfigInit } from "../config.js";
+import { ClientConfig, configInit, type ClientConfigInit, type Environment } from "../config.js";
 import type { Exchange } from "../enums.js";
 import { resolveFromEnv } from "../env.js";
+import { announce, effective, resolve, sourceOf } from "../environments.js";
 import { ConfigurationError, RequestTimeoutError, TradeSmartError } from "../errors.js";
 import { getContractIndex, type ContractIndex } from "../instruments/cache.js";
 import { createInstrumentsContext, type InstrumentsContext } from "../instruments/download.js";
@@ -125,6 +126,32 @@ function toConfig(config: ClientConfig | ClientConfigInit | undefined): ClientCo
   return config instanceof ClientConfig ? config : ClientConfig.create(config ?? {});
 }
 
+/**
+ * The config of a stream made from `client` (sdk-behaviour 6.8): the client's resolved config when
+ * none is passed; a passed config whose environment is not set takes the client's; one that sets
+ * the other environment is a `ConfigurationError`. The passed config is validated first, so an
+ * invalid `environment` value is the bad-value error, never the comparison's.
+ */
+function clientConfig(
+  client: TradeSmart,
+  config: ClientConfig | ClientConfigInit | undefined,
+): ClientConfig {
+  if (config === undefined) return client.config;
+  // A raw `null` (plain JavaScript) is "not set", as `ClientConfig.create` reads it.
+  const checked = toConfig(config);
+  if (checked.environment === undefined) {
+    return ClientConfig.create({ ...configInit(checked), environment: client.environment });
+  }
+  if (checked.environment !== client.environment) {
+    throw new ConfigurationError(
+      `the config's environment '${checked.environment}' differs from the client's ` +
+        `'${client.environment}'; leave environment unset in the stream's config (or pass no ` +
+        "config) and the stream takes the client's",
+    );
+  }
+  return checked;
+}
+
 /** A wire value as snapshot text: a `JsonNumber` becomes its exact source text. */
 function toSnapshotValue(value: unknown): SnapshotValue {
   if (value instanceof JsonNumber) return value.text;
@@ -173,7 +200,7 @@ export class TradeSmartStream {
 
   constructor(clientId: string, accessToken: string | AccessToken, options: StreamOptions = {}) {
     this.clientId = clientId;
-    this.config = toConfig(options.config);
+    this.config = resolve(toConfig(options.config), { fromEnv: false });
     const internals = (options as { [STREAM_INTERNALS]?: StreamInternals })[STREAM_INTERNALS] ?? {};
     this.#clock = internals.clock ?? systemClock;
     this.#chainClock = this.#clock;
@@ -182,6 +209,7 @@ export class TradeSmartStream {
       this.#settleClosed = resolve;
     });
     const log = makeLog(this.config.logger, "tradesmart.stream");
+    announce(this.config);
     this.#delivery = new Delivery(this, options, this.config.streamBacklogLimit, log, this.#clock);
     const delivery = this.#delivery;
     const sink: StreamSink = {
@@ -310,9 +338,13 @@ export class TradeSmartStream {
    */
   static fromEnv(options: StreamFromEnvOptions = {}): TradeSmartStream {
     const { env, ...rest } = options;
-    const config = toConfig(options.config);
+    // `TRADESMART_ENVIRONMENT` is read here only; the stream reads its environment's variables.
+    const unresolved = toConfig(options.config);
+    const config = resolve(unresolved, { fromEnv: true, env: env ?? process.env });
     const resolved = resolveFromEnv(env ?? process.env, {
       kind: "stream",
+      environment: effective(config),
+      source: sourceOf(unresolved, env ?? process.env),
       checkTokenExpiry: config.checkTokenExpiry,
     });
     if (resolved.token === null) {
@@ -332,8 +364,13 @@ export class TradeSmartStream {
     if (token === null) throw new TradeSmartError("the client has no access token");
     return new TradeSmartStream(client.clientId, token, {
       ...options,
-      config: options.config ?? client.config,
+      config: clientConfig(client, options.config),
     });
+  }
+
+  /** `"production"` or `"sandbox"`: where this stream connects. */
+  get environment(): Environment {
+    return effective(this.config);
   }
 
   get state(): StreamState {
@@ -487,8 +524,8 @@ export class TradeSmartStream {
    * Watch one option series live: a chain fed by touchline ticks, with no REST calls.
    *
    * The contracts come from the script master of `exchange` (`NFO`, `BFO`, `MCX`, `CDS`, `BCD`):
-   * the option rows whose `Symbol` is `symbol` as filed (`NIFTY`, `BANKNIFTY`; on BFO the SENSEX
-   * options are `BSXOPT`) and whose expiry is `options.expiry` (a `Date`, read by its IST
+   * the option rows whose `Symbol` is `symbol` as filed (`NIFTY`, `BANKNIFTY`; on BFO the common
+   * name, `SENSEX`, or the code in the file, `BSXOPT`) and whose expiry is `options.expiry` (a `Date`, read by its IST
    * calendar day; default: the nearest one not yet past its close). The window is `count` (1 to
    * 50, default 25) listed strikes at or below the centre and `count` above it, each with CE and
    * PE. The centre is `strike`, or without one the `underlying`'s price (an instrument key such
@@ -588,7 +625,7 @@ export class TradeSmartStream {
   }
 
   toString(): string {
-    return `TradeSmartStream(client_id=${this.clientId}, state=${this.state})`;
+    return `TradeSmartStream(client_id=${this.clientId}, environment=${this.environment}, state=${this.state})`;
   }
 
   [inspect.custom](): string {

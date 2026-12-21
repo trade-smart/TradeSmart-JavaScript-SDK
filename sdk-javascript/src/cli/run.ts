@@ -2,14 +2,21 @@
 // without a terminal), the JavaScript twin of Python's `main()`. It never prints a token, secret
 // key, checksum or auth code. Exit codes: 0 success, 1 failed or cancelled, 2 usage or
 // configuration error.
+import { type Environment } from "../config.js";
+import { selectedByVariable, VARIABLE, VARIABLE_NOTE } from "../environments.js";
+import { ConfigurationError } from "../errors.js";
 import { PROG, parseCli, type Command } from "./args.js";
 import { CliCancelled, errnoReason, type CliIo, type ExitCode } from "./io.js";
 import {
+  backticked,
   foreignKeyFile,
   forgetCommand,
   login,
   otherEnvironmentKeys,
+  pathArg,
   tokenFileOf,
+  type ChosenBy,
+  type Printed,
 } from "./login.js";
 import {
   KeyFileError,
@@ -19,7 +26,7 @@ import {
   notAKeyFile,
   savedClientIds,
 } from "../token-store/key-file.js";
-import { deleteTokenFile, TokenFileError } from "../token-store/token-file.js";
+import { deleteTokenFile, refuseLogout, TokenFileError } from "../token-store/token-file.js";
 
 type LogoutCommand = Extract<Command, { command: "logout" }>;
 
@@ -44,7 +51,7 @@ async function forgetSavedKeys(
   io: CliIo,
   keysPath: string,
   clientId: string | undefined,
-  forget: string,
+  forget: Printed,
 ): Promise<ExitCode> {
   if (clientId !== undefined) {
     try {
@@ -62,7 +69,8 @@ async function forgetSavedKeys(
         );
       } else if (error instanceof KeyFileError) {
         io.stderr(
-          `Cannot forget the keys of ${clientId}: ${error.message}. Run \`${forget}\` ` +
+          `Cannot forget the keys of ${clientId}: ${error.message}. Run ` +
+            `${backticked(forget, undefined, io.platform)} ` +
             "(without --client-id) to remove the whole file.",
         );
       } else {
@@ -98,22 +106,73 @@ async function forgetSavedKeys(
   return 0;
 }
 
-async function logout(io: CliIo, command: LogoutCommand): Promise<ExitCode> {
-  const path = tokenFileOf(io, command.tokenFile);
+async function logout(
+  io: CliIo,
+  command: LogoutCommand,
+  environment: Environment,
+  chosenBy: ChosenBy,
+): Promise<ExitCode> {
+  const path = tokenFileOf(io, command.tokenFile, environment);
+  // Never remove the other environment's login (sdk-behaviour 6.8); nothing is removed, keys included.
+  const refusal = refuseLogout(path, environment, {
+    pathArg: pathArg(path, io.platform),
+    variableSet: chosenBy.variableSet,
+  });
+  if (refusal !== null) {
+    io.stderr(refusal);
+    return 1;
+  }
   let status = await removeLogin(io, path);
   if (command.forgetKeys) {
-    const keysPath = keyFilePath(path);
+    const keysPath = keyFilePath(path, environment);
     const clientId = command.clientId?.trim();
-    const problem = clientId === undefined ? null : otherEnvironmentKeys(keysPath);
+    const problem = clientId === undefined ? null : otherEnvironmentKeys(keysPath, environment);
     if (problem !== null) {
       // Forgetting one id would rewrite that file under this name.
       io.stderr(`Cannot forget the keys of ${clientId ?? ""}: ${problem}`);
       return 1;
     }
-    const forgot = await forgetSavedKeys(io, keysPath, clientId, forgetCommand(io, path));
+    const forgot = await forgetSavedKeys(
+      io,
+      keysPath,
+      clientId,
+      forgetCommand(io, path, environment),
+    );
     status = Math.max(status, forgot) as ExitCode;
   }
   return status;
+}
+
+/**
+ * The command's environment: `--sandbox`, else `TRADESMART_ENVIRONMENT`, else production. A bad
+ * variable, or `--sandbox` with `TRADESMART_ENVIRONMENT=production`, is a usage error (exit 2,
+ * before anything is read, sent or removed); the message is returned. Also says how the variable
+ * took part (the variable note and the refusals' suffix depend on it, sdk-behaviour 6.6, 6.8).
+ */
+function cliEnvironment(
+  sandbox: boolean,
+  env: NodeJS.ProcessEnv,
+): { environment: Environment; chosenBy: ChosenBy } | { error: string } {
+  let variable: Environment | null;
+  try {
+    variable = selectedByVariable(env);
+  } catch (error) {
+    if (!(error instanceof ConfigurationError)) throw error;
+    return { error: error.message };
+  }
+  if (sandbox) {
+    if (variable === "production") {
+      return { error: `--sandbox conflicts with ${VARIABLE}=production; remove one` };
+    }
+    return {
+      environment: "sandbox",
+      chosenBy: { variable: false, variableSet: variable !== null },
+    };
+  }
+  return {
+    environment: variable ?? "production",
+    chosenBy: { variable: variable !== null, variableSet: variable !== null },
+  };
 }
 
 /** Run the command line (`argv` without the node and script names); returns the exit code. */
@@ -129,15 +188,26 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
     return 2;
   }
   const command = parsed.command;
+  // Decided once, before anything is read, sent or removed.
+  const chosen = cliEnvironment(command.sandbox, io.env);
+  if ("error" in chosen) {
+    io.stderr(chosen.error);
+    return 2;
+  }
+  const { environment, chosenBy } = chosen;
+  // TRADESMART_ENVIRONMENT chose the sandbox: login prints the note after its first line; the
+  // others print it first, on stderr (the stdout of token-path stays the bare path).
+  const note = environment === "sandbox" && chosenBy.variable;
+  if (note && command.command !== "login") io.stderr(VARIABLE_NOTE);
   try {
     switch (command.command) {
       case "login":
-        return await login(io, command);
+        return await login(io, command, environment, chosenBy);
       case "token-path":
-        io.stdout(tokenFileOf(io, command.tokenFile));
+        io.stdout(tokenFileOf(io, command.tokenFile, environment));
         return 0;
       case "logout":
-        return await logout(io, command);
+        return await logout(io, command, environment, chosenBy);
     }
   } catch (error) {
     if (error instanceof CliCancelled || io.interrupt?.aborted === true) {

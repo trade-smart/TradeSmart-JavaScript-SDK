@@ -227,6 +227,9 @@ something with a reply after it, for example `subscribePositions()`, and wait fo
 | `broker.refuseStreamLogin()`                       | The next stream login is refused (`AuthenticationError`)                                          |
 | `broker.silenceStream()` / `broker.resumeStream()` | Stops / restarts answering heartbeats; the client notices the silence in about 1 s and reconnects |
 
+**One stream per login is not enforced.** The broker keeps every stream open, where TradeSmart closes
+the older stream of a login ([Streaming](stream.md)). Use one stream in your code, even if two work in a test.
+
 `await broker.close()` stops the streams built by `broker.stream()`, the server, and deletes the
 private script-master folder (`await using` does the same at the end of the block). A broker you
 never close is cleaned up once it and every client and stream built from it are garbage collected;
@@ -245,10 +248,18 @@ The stream connects to `config.wsUrl`. Point it at a local `ws` server in your t
 documented reply and send the frames you want to test. The SDK's own tests do this; see
 `tests/integration/ws-server.ts` in the repository for a small helper.
 
+## Offline broker or sandbox
+
+The offline broker and TradeSmart's sandbox answer different questions: the broker is a local server
+inside your test (no account, keys or network; fills and failures on demand), the sandbox is TradeSmart's
+own test environment (an end-to-end check against its real systems; fills only against an opposite
+order). Keep both: the broker for fast tests and failure drills, the sandbox for a final run. See
+[The sandbox](sandbox.md#sandbox-or-offline-broker).
+
 ## Keep the saved login out of tests
 
 `fromEnv()` reads the saved login. A test that builds a client with `fromEnv()` should point
-`TRADESMART_TOKEN_FILE` at an empty temporary folder, or build the client explicitly with
+`TRADESMART_TOKEN_FILE` (and `TRADESMART_SANDBOX_TOKEN_FILE`) at an empty temporary folder, or build the client explicitly with
 `new TradeSmart(clientId, { accessToken })` as above.
 
 ## The SDK's own test suite
@@ -264,6 +275,5 @@ docker compose run --rm dev npm run test:cov    # with the coverage floor
 The default run allows no network except loopback and uses an empty temporary folder for the saved
 login. A live suite is opt-in (`TRADESMART_LIVE_TESTS=1`) and read-only. Live order tests are a
 separate opt-in on a designated test account, are never part of a default run and never run on a
-funded account without their own gates. They are driven from the shared live-order matrix in a later
-release; they are not described further here because a user's own code should not place orders in
-tests.
+funded account without their own gates; they are not described further here because a user's own
+code should not place orders in tests.
